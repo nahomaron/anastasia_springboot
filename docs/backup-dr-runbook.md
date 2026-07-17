@@ -15,12 +15,15 @@ Not covered:
 - Frontend deployment rollback.
 - DNS, CDN, or load balancer restoration.
 - Rebuilding an entire AWS account from scratch.
-- Live AWS backup policy creation. Current backup policies are external operational controls until repo-owned IaC is added.
+- RDS instance creation or migration into Terraform.
+- KMS key creation.
+- S3 object lock or cross-region replication.
 
 ## Ownership
 
 - Engineering owns this runbook, application validation, and repository evidence.
-- Operations or the AWS account owner owns RDS, S3, KMS, AWS Backup, snapshot retention, and bucket lifecycle configuration until those resources are moved into repo-owned IaC.
+- Operations or the AWS account owner owns RDS and KMS configuration until those resources are moved into repo-owned IaC.
+- Engineering owns the Backup/DR Terraform module under `infra/aws/backup-dr/` once it is applied to an environment.
 - Production restores require approval from the incident commander and a second engineer before changing live traffic or replacing data.
 
 ## Recovery Targets
@@ -34,6 +37,21 @@ These are operational targets, not repository-proven guarantees:
 | Local development | Best effort | Best effort | Local Docker volumes are developer-owned and not part of DR. |
 
 Tighter targets require evidence that RDS point-in-time recovery, AWS Backup plans, S3 versioning, and encryption are enabled for the relevant resources.
+
+## Infrastructure Controls
+
+Terraform for Backup/DR controls lives under `infra/aws/backup-dr/`.
+
+Use it to manage:
+
+- S3 bucket versioning.
+- S3 default server-side encryption.
+- S3 noncurrent object version lifecycle retention.
+- AWS Backup vault.
+- AWS Backup plan and retention lifecycle.
+- AWS Backup selection for the existing RDS resource and S3 assets bucket.
+
+The module does not create the RDS database or S3 bucket. Review and import or reconcile existing bucket lifecycle and encryption settings before first apply.
 
 ## Evidence Checks
 

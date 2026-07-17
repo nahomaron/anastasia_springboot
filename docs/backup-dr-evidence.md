@@ -6,10 +6,10 @@ This note captures what is actually evidenced in the repository as of 2026-07-16
 
 Backup and disaster recovery controls are split into two layers:
 
-- Application-owned evidence lives in this repository: runtime database/S3 configuration, deployment rollback documentation, read-only AWS evidence scripts under `scripts/dr/`, and the data restore runbook in `docs/backup-dr-runbook.md`.
-- Cloud infrastructure controls currently live outside this repository: RDS backup schedules, AWS Backup plans, S3 versioning, lifecycle rules, bucket encryption, KMS keys, and cross-region replication.
+- Application-owned evidence lives in this repository: runtime database/S3 configuration, deployment rollback documentation, read-only AWS evidence scripts under `scripts/dr/`, repo-owned Backup/DR Terraform under `infra/aws/backup-dr/`, and the data restore runbook in `docs/backup-dr-runbook.md`.
+- Cloud infrastructure controls not covered by the Terraform module remain outside this repository: RDS instance creation, RDS storage encryption for existing databases, native RDS backup retention, KMS key creation, S3 object lock, and cross-region replication.
 
-Until those cloud controls are managed by repo-owned infrastructure-as-code or verified by repo-owned evidence reports from `scripts/dr/`, they must be treated as external operational dependencies rather than implemented repository controls.
+Until those remaining controls are managed by repo-owned infrastructure-as-code or verified by repo-owned evidence reports from `scripts/dr/`, they must be treated as external operational dependencies rather than implemented repository controls.
 
 ## Implemented in repo
 
@@ -41,31 +41,39 @@ Until those cloud controls are managed by repo-owned infrastructure-as-code or v
 - `scripts/dr/generate_backup_dr_evidence.sh` runs the configured checks and writes a timestamped Markdown report under `build/backup-dr-evidence/`.
 - `.github/workflows/backup-dr-evidence.yml` is a manual, environment-gated workflow that runs the evidence scripts through GitHub OIDC and uploads the generated report as an artifact.
 
+### Infrastructure-as-code
+
+- `infra/aws/backup-dr/` defines Terraform for S3 bucket versioning, S3 default server-side encryption, S3 lifecycle retention, AWS Backup vault, AWS Backup plan, AWS Backup selection, and the AWS Backup service role.
+- The Terraform module protects existing RDS and S3 resources; it does not create the application database or assets bucket.
+- The module outputs GitHub Environment variable values used by the `Backup DR Evidence` workflow.
+
 ## Configurable but not proven by repo
 
 ### Database backups
 
-- The repo shows PostgreSQL and an RDS hostname assumption, but it does not contain RDS snapshot settings, AWS Backup configuration, backup schedules, retention rules, or restore automation.
+- The repo shows PostgreSQL and an RDS hostname assumption, and `infra/aws/backup-dr/` can add the existing RDS resource to an AWS Backup plan.
 - The repo now contains read-only scripts that can verify live RDS backup controls when supplied AWS credentials and resource ids.
-- Because the repo has no infrastructure-as-code for RDS backup policy, database backup behavior appears to be configured outside this repository.
+- Native RDS automated backup retention and RDS storage encryption are still configured on the RDS resource itself, which is not managed by this repository.
 
 ### Encryption at rest
 
 - The repo uses HTTPS/TLS-oriented application settings and AWS-managed services, but static checked-in config does not prove RDS encryption-at-rest, S3 default encryption, KMS usage, or encrypted backup storage.
-- The new evidence scripts can prove some live encryption settings when run against AWS, but no current evidence artifact is committed.
+- `infra/aws/backup-dr/` can manage S3 default server-side encryption for the assets bucket.
+- The evidence scripts can prove some live encryption settings when run against AWS, but no current evidence artifact is committed.
 
 ### Retention
 
 - The codebase contains tenant workspace deletion-retention logic for application data lifecycle, not infrastructure backup retention, in `TenantWorkspaceLifecycleService`.
-- The new evidence scripts can report RDS retention and AWS Backup plan lifecycle retention when run against AWS.
+- `infra/aws/backup-dr/` defines AWS Backup recovery point retention and S3 noncurrent object version retention.
+- The evidence scripts can report RDS retention and AWS Backup plan lifecycle retention when run against AWS.
 - No current evidence artifact is committed proving retention periods for database snapshots, S3 object versions, or backup archives.
 
 ## Absent or undocumented in repo
 
 ### S3 object recoverability and versioning
 
-- No checked-in infrastructure file enables S3 bucket versioning.
-- No checked-in infrastructure file enables lifecycle rules, object lock, cross-region replication, or bucket-level restore behavior.
+- `infra/aws/backup-dr/` enables S3 bucket versioning and lifecycle retention for an existing assets bucket.
+- No checked-in infrastructure file enables object lock or cross-region replication.
 - The new evidence scripts can verify live bucket versioning, default encryption, and lifecycle rules when run against AWS.
 - LocalStack setup does not configure versioning or server-side encryption; it only creates the bucket and sets CORS.
 
@@ -117,10 +125,10 @@ The AWS role should allow only read/list/describe access needed by the scripts f
 
 ## Operational conclusion
 
-- Database backups: not evidenced in repo.
-- Object storage backup/versioning: S3 usage is implemented, but backup/versioning is not evidenced in repo.
-- Retention: tenant data retention logic exists in application code; infrastructure backup retention is not evidenced in repo.
-- Encryption at rest: not evidenced in repo.
+- Database backups: AWS Backup plan IaC exists for the supplied RDS resource; native RDS retention remains externally configured until the RDS resource is managed by IaC.
+- Object storage backup/versioning: S3 usage is implemented, and IaC exists for versioning, encryption, and lifecycle retention on the assets bucket.
+- Retention: tenant data retention logic exists in application code; AWS Backup and S3 noncurrent-version retention are now defined in IaC.
+- Encryption at rest: S3 default encryption is defined in IaC; RDS encryption still requires live evidence or RDS IaC.
 - Evidence collection: read-only scripts and a manual GitHub evidence workflow exist, but no generated evidence report is committed.
 - Restore process: documented in repo, but not automated.
 - RTO/RPO: documented as operational targets, but not yet backed by automated evidence.
@@ -132,6 +140,7 @@ The AWS role should allow only read/list/describe access needed by the scripts f
 
 ## Next evidence work
 
-1. Run the evidence workflow against staging and production and archive the generated reports in the operational evidence store.
-2. Add scheduled evidence collection if compliance needs recurring proof rather than manual runs.
-3. Move cloud controls into repo-owned infrastructure-as-code if the project decides this backend repository should own AWS resource configuration.
+1. Plan and apply `infra/aws/backup-dr/` for staging and production after reviewing current bucket lifecycle/encryption settings.
+2. Run the evidence workflow against staging and production and archive the generated reports in the operational evidence store.
+3. Add scheduled evidence collection if compliance needs recurring proof rather than manual runs.
+4. Move the RDS resource and KMS keys into repo-owned infrastructure-as-code if this backend repository should fully own AWS resource configuration.
