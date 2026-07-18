@@ -16,13 +16,12 @@ Not covered:
 - DNS, CDN, or load balancer restoration.
 - Rebuilding an entire AWS account from scratch.
 - RDS instance creation or migration into Terraform.
-- KMS key creation.
 - S3 object lock or cross-region replication.
 
 ## Ownership
 
 - Engineering owns this runbook, application validation, and repository evidence.
-- Operations or the AWS account owner owns RDS and KMS configuration until those resources are moved into repo-owned IaC.
+- Operations or the AWS account owner owns RDS configuration until it is moved into repo-owned IaC.
 - Engineering owns the Backup/DR Terraform module under `infra/aws/backup-dr/` once it is applied to an environment.
 - Production restores require approval from the incident commander and a second engineer before changing live traffic or replacing data.
 
@@ -45,11 +44,13 @@ Terraform for Backup/DR controls lives under `infra/aws/backup-dr/`.
 Use it to manage:
 
 - S3 bucket versioning.
+- Optional KMS key creation for S3 and AWS Backup vault encryption, unless existing key ARNs are supplied.
 - S3 default server-side encryption.
 - S3 noncurrent object version lifecycle retention.
 - AWS Backup vault.
 - AWS Backup plan and retention lifecycle.
 - AWS Backup selection for the existing RDS resource and S3 assets bucket.
+- GitHub Actions OIDC evidence role.
 
 The module does not create the RDS database or S3 bucket. Review and import or reconcile existing bucket lifecycle and encryption settings before first apply.
 
@@ -70,7 +71,7 @@ scripts/dr/generate_backup_dr_evidence.sh
 
 The script writes a timestamped report under `build/backup-dr-evidence/`. Store generated reports in the incident or compliance evidence system, not in the repository.
 
-The same checks can be run from GitHub Actions through the manual `Backup DR Evidence` workflow. Use the workflow for staging or production evidence when the GitHub Environment has `BACKUP_DR_AWS_ROLE_ARN`, `BACKUP_DR_DB_INSTANCE_ID`, `BACKUP_DR_S3_BUCKET`, and `AWS_REGION` configured.
+The same checks can be run from GitHub Actions through the `Backup DR Evidence` workflow. Use the manual workflow for ad hoc staging or production evidence. The scheduled workflow collects both environments weekly when each GitHub Environment has `BACKUP_DR_AWS_ROLE_ARN`, `BACKUP_DR_DB_INSTANCE_ID`, `BACKUP_DR_S3_BUCKET`, and `AWS_REGION` configured.
 
 ## Incident Classification
 

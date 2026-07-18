@@ -24,6 +24,8 @@ on:
         required: true
         type: boolean
         default: false
+  schedule:
+    - cron: "0 9 * * 1"
 
 permissions:
   contents: read
@@ -33,9 +35,13 @@ jobs:
   evidence:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    environment: ${{ inputs.environment }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target_environment: ${{ github.event_name == 'workflow_dispatch' && fromJSON(format('["{0}"]', inputs.environment)) || fromJSON('["staging", "production"]') }}
+    environment: ${{ matrix.target_environment }}
     concurrency:
-      group: backup-dr-evidence-${{ inputs.environment }}
+      group: backup-dr-evidence-${{ matrix.target_environment }}
       cancel-in-progress: false
     env:
       AWS_REGION: ${{ vars.AWS_REGION || 'us-east-2' }}
@@ -44,9 +50,9 @@ jobs:
       BACKUP_VAULT_NAME: ${{ vars.BACKUP_DR_BACKUP_VAULT_NAME }}
       BACKUP_PLAN_ID: ${{ vars.BACKUP_DR_BACKUP_PLAN_ID }}
       BACKUP_RESOURCE_ARN: ${{ vars.BACKUP_DR_BACKUP_RESOURCE_ARN }}
-      MIN_BACKUP_RETENTION_DAYS: ${{ inputs.min_backup_retention_days }}
-      REQUIRE_LIFECYCLE: ${{ inputs.require_lifecycle }}
-      REQUIRE_MULTI_AZ: ${{ inputs.require_multi_az }}
+      MIN_BACKUP_RETENTION_DAYS: ${{ github.event_name == 'workflow_dispatch' && inputs.min_backup_retention_days || '7' }}
+      REQUIRE_LIFECYCLE: ${{ github.event_name == 'workflow_dispatch' && format('{0}', inputs.require_lifecycle) || 'true' }}
+      REQUIRE_MULTI_AZ: ${{ github.event_name == 'workflow_dispatch' && format('{0}', inputs.require_multi_az) || 'false' }}
       REQUIRE_DELETION_PROTECTION: "true"
     steps:
       - uses: actions/checkout@v4
@@ -78,7 +84,7 @@ jobs:
           {
             echo "## Backup/DR Evidence"
             echo
-            echo "- Environment: \`${{ inputs.environment }}\`"
+            echo "- Environment: \`${{ matrix.target_environment }}\`"
             echo "- RDS instance: \`${DB_INSTANCE_ID}\`"
             echo "- S3 bucket: \`${S3_BUCKET}\`"
             echo "- AWS Backup vault: \`${BACKUP_VAULT_NAME:-not-set}\`"
@@ -95,6 +101,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: backup-dr-evidence-${{ inputs.environment }}-${{ github.run_id }}
+          name: backup-dr-evidence-${{ matrix.target_environment }}-${{ github.run_id }}
           path: build/backup-dr-evidence
           if-no-files-found: error

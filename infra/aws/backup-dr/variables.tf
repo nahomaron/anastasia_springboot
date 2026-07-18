@@ -82,8 +82,20 @@ variable "enable_continuous_backup" {
   default     = true
 }
 
+variable "create_kms_key" {
+  description = "Create a KMS key for S3 default encryption and AWS Backup vault encryption when explicit key ARNs are not provided."
+  type        = bool
+  default     = false
+}
+
 variable "s3_kms_key_arn" {
-  description = "Optional KMS key ARN for S3 default encryption. When null, S3-managed AES256 encryption is used."
+  description = "Optional existing KMS key ARN for S3 default encryption. When null and create_kms_key is true, this module creates a key. When null and create_kms_key is false, S3-managed AES256 encryption is used."
+  type        = string
+  default     = null
+}
+
+variable "backup_vault_kms_key_arn" {
+  description = "Optional existing KMS key ARN for AWS Backup vault encryption. When null, the module-created key or S3 KMS key is reused when available."
   type        = string
   default     = null
 }
@@ -109,4 +121,46 @@ variable "tags" {
   description = "Tags applied to managed Backup/DR resources."
   type        = map(string)
   default     = {}
+}
+
+variable "create_github_oidc_provider" {
+  description = "Create the GitHub Actions OIDC provider. Set false if the AWS account already has one."
+  type        = bool
+  default     = true
+}
+
+variable "github_oidc_provider_arn" {
+  description = "Existing GitHub Actions OIDC provider ARN, required when create_github_oidc_provider is false and create_github_evidence_role is true."
+  type        = string
+  default     = null
+}
+
+variable "github_oidc_thumbprints" {
+  description = "Thumbprints for the GitHub Actions OIDC provider."
+  type        = list(string)
+  default     = ["6938fd4d98bab03faadb97b34396831e3780aea1"]
+}
+
+variable "create_github_evidence_role" {
+  description = "Create a read-only IAM role assumable by the Backup DR Evidence GitHub workflow."
+  type        = bool
+  default     = true
+}
+
+variable "github_owner" {
+  description = "GitHub organization or user that owns the repository."
+  type        = string
+  default     = null
+}
+
+variable "github_repository" {
+  description = "GitHub repository name."
+  type        = string
+  default     = null
+}
+
+variable "github_environment_names" {
+  description = "GitHub Environment names allowed to assume the evidence role."
+  type        = list(string)
+  default     = ["staging", "production"]
 }
