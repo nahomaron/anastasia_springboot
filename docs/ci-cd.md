@@ -1,307 +1,168 @@
-# CI/CD Runbook
+# Backend CI/CD and AWS Deployment Runbook
 
-## Workflow graph
+Status: application/workflow implementation only. The required AWS roles, EC2 host, SSM parameters, log groups, and infrastructure do not exist yet and no deployment has been run.
 
-The production-ready release path is now:
+## Release flow
 
-- `ci.yml`
-- `security.yml`
-- `build-image.yml`
-- `deploy-staging.yml`
-- `k6-load.yml`
-- `promote-production.yml`
-- `rollback.yml`
+1. CI and Security validate a staging commit.
+2. `build-image.yml` builds one immutable GHCR manifest for `linux/amd64` and `linux/arm64`.
+3. A native `ubuntu-24.04-arm` runner pulls the public manifest and verifies the ARM64 architecture, JVM, and application JAR.
+4. A successful Build Image workflow triggers `deploy-staging.yml`.
+5. Staging assumes its AWS deploy role through GitHub OIDC and deploys the exact digest through SSM Run Command.
+6. K6 validates the staged commit.
+7. `promote-production.yml` is manual, uses the protected production GitHub environment, verifies staging/K6 gates, and deploys the same digest through the production SSM role.
+8. `rollback.yml` is manual and restores the previously recorded immutable digest through SSM.
 
-Flow:
+The backend package `ghcr.io/nahomaron/anastasia-backend` was verified as anonymously pullable on 2026-10-30. EC2 therefore does not receive a GitHub PAT. Publishing still uses the workflow `GITHUB_TOKEN`.
 
-1. `push` / `pull_request` to `main`, `dev`, or `staging` runs `CI` and `Security`.
-2. A successful `Security` run on `staging` triggers `Build Image`.
-3. `Build Image` only accepts staging commits, then pushes exactly one immutable GHCR image tagged by commit SHA and publishes `release-manifest.json`.
-4. A successful staging `Build Image` run deploys that exact digest to staging.
-5. `Deploy Staging` downloads the manifest, deploys the exact image digest to staging, writes release state on the target host, and runs smoke tests.
-6. After successful smoke checks, the deployment prunes stale backend images from the shared host while preserving any digest referenced by staging or production `current.env` / `previous.env`.
-7. A successful `Deploy Staging` run triggers `K6 Load`.
-8. `Promote Production` is manual only. It accepts only a successful staging `Build Image` run and reuses the same exact image digest after validating that staging and K6 both passed for that commit.
-9. `Rollback` is manual only and restores the previously deployed digest for staging or production.
-10. Staging and production must use external RDS-style database hosts; the workflows now fail fast if `DB_HOST` is `postgres`, `localhost`, or `127.0.0.1`.
+## Why the image workflow changed
 
-## Artifact model
+The old workflow produced only an AMD64 image because no platforms were declared. The new build:
 
-`build-image.yml` publishes `release-manifest.json` as the source of truth for a release candidate.
+- enables QEMU for cross-build support;
+- publishes `linux/amd64,linux/arm64` under one digest;
+- records both platforms in `release-manifest.json`;
+- validates the ARM variant on native ARM hardware before the overall workflow can succeed.
 
-Manifest fields:
+Terraform must continue selecting an AMD64 instance until this workflow succeeds in GitHub. After a successful native ARM run, Graviton (`t4g`) can be selected deliberately; a failed ARM gate cannot implicitly change production architecture.
 
-- `git_sha`
-- `source_branch`
-- `image_repo`
-- `image_tag`
-- `image_digest`
-- `workflow_run_id`
-- `built_at`
+The repository `.dockerignore` prevents ignored environment files, keys, local AWS material, build output, and documentation from entering the Docker build context.
 
-Deploy workflows never rebuild an image. They resolve the runtime image as:
+## Why SSM Run Command replaces SSH
 
-- `ghcr.io/<owner>/anastasia-backend@sha256:...`
+The previous workflows required a public SSH port, target hostname, SSH private key, host-key fingerprint, SCP uploads, and a complete secret-bearing `APP_ENV_FILE` in GitHub. The new model removes all of them.
 
-That exact digest is written into release state on the server and is the artifact promoted from staging to production.
+GitHub now sends only:
 
-## Remote release state
+- deployment action (`deploy`, `rollback`, or `diagnostics`);
+- target environment;
+- immutable public GHCR digest;
+- full Git commit SHA.
 
-Each deployment target keeps release state under:
+Secrets never appear in the Run Command parameters. The instance uses its own IAM role to retrieve runtime configuration and the RDS-managed credential.
 
-- staging: `/opt/anastasis-staging/releases/current.env`
-- staging: `/opt/anastasis-staging/releases/previous.env`
-- production: `/opt/anastasis-production/releases/current.env`
-- production: `/opt/anastasis-production/releases/previous.env`
+### Workflow-side helper
 
-Stored keys:
+[`scripts/ssm_run_command.sh`](../scripts/ssm_run_command.sh):
 
-- `BACKEND_IMAGE`
-- `GIT_SHA`
-- `DEPLOYED_AT`
+- resolves exactly one running EC2 instance tagged `Application=Anastasis` and `Environment=<environment>`;
+- submits `AWS-RunShellScript` through SSM;
+- sends command output to `/anastasis/<environment>/ssm-run-command` in CloudWatch Logs;
+- polls the exact instance/command until completion;
+- stores stdout/stderr as GitHub diagnostic artifacts;
+- fails closed when zero or multiple instances match.
 
-Deployment logic:
+### Host-side helper
 
-1. Copy `current.env` to `previous.env` if it exists.
-2. Write the new `current.env` from the manifest.
-3. Run `docker compose` with the environment-specific application file plus `current.env`, starting only the backend service.
+[`scripts/ssm_host_deploy.sh`](../scripts/ssm_host_deploy.sh) is installed by Terraform/cloud-init as `/usr/local/sbin/anastasis-backend-deploy`. It:
 
-Rollback logic:
+- accepts only `staging` or `production` and a digest from the public Anastasis GHCR package;
+- renders a root-only environment file from `/anastasis/<environment>/runtime/*`;
+- reads a dedicated least-privilege application database login from environment-scoped SSM SecureStrings;
+- downloads Compose definitions from the exact Git commit in the public backend repository;
+- pulls and starts the immutable image;
+- binds the container to host loopback so only Nginx is public;
+- checks the local actuator endpoint;
+- retains `current.env` and `previous.env` release metadata for rollback;
+- emits diagnostics without printing the runtime environment file.
 
-1. Copy `previous.env` back to `current.env`.
-2. Redeploy with the same compose files.
-3. Verify health and login smoke checks.
+## AWS prerequisites Terraform must create
 
-## Compose layout
+The workflows intentionally fail until Terraform supplies:
 
-Files:
+- an SSM-managed EC2 instance with tags `Application=Anastasis` and `Environment=staging|production`;
+- the host helper at `/usr/local/sbin/anastasis-backend-deploy`, owned by root and not writable by the application user;
+- Docker, Compose, AWS CLI v2, and `curl`;
+- CloudWatch log groups `/anastasis/<environment>/ssm-run-command`;
+- an instance profile that can read only its environment parameter path and RDS secret;
+- an environment-specific GitHub OIDC deploy role;
+- SSM agent connectivity over outbound HTTPS;
+- Nginx/origin TLS configuration and a loopback backend port.
 
-- `compose.yaml`: shared service definitions and the `BACKEND_IMAGE` parameter
-- `docker-compose.override.yml`: local developer build override
-- `docker-compose.staging.yml`: staging-only runtime settings
-- `docker-compose.production.yml`: production-only runtime settings
-- `src/main/resources/application-staging.yml`: staging Spring profile
-- `src/main/resources/application-prod.yml`: production Spring profile
+The GitHub deploy role needs narrowly scoped permissions for:
 
-The base compose file no longer hardcodes image builds inside deployment workflows. Staging and production consume `BACKEND_IMAGE` from release state instead.
-Deployments use explicit compose project names so both environments can run on the same EC2 instance:
+- `ec2:DescribeInstances`;
+- `ssm:SendCommand` on the AWS-managed Run Shell Script document and the tagged target instance;
+- `ssm:GetCommandInvocation` and `ssm:ListCommandInvocations` for submitted commands.
 
-- staging: `anastasis-staging`
-- production: `anastasis-production`
+It does not need SSM parameter values, Secrets Manager values, S3 data, SSH, or general EC2 mutation permissions.
 
-Private host ports on the shared EC2 instance:
+The EC2 instance role needs:
 
-- staging backend: `8081`
-- production backend: `8080`
+- Systems Manager managed-instance permissions;
+- `ssm:GetParameter`/`ssm:GetParametersByPath` only below its environment path;
+- `kms:Decrypt` only when the SSM SecureString key requires it;
+- environment bucket object permissions;
+- SES sending from the approved environment identity;
+- CloudWatch log/metric publishing required by the host configuration.
 
-These are not the public API ports. Public traffic should enter on HTTPS `443` through nginx, a load balancer, or Cloudflare, then proxy to these internal host ports.
+## GitHub environment configuration
 
-## CI gate behavior
+Staging and production environments each require non-secret variables:
 
-`ci.yml` is the authoritative quality gate for branch protection.
+- `AWS_REGION=us-east-2`
+- `AWS_DEPLOY_ROLE_ARN=<environment-specific OIDC role ARN>`
+- `PUBLIC_BASE_URL=https://staging-api.anastasisapp.com` or `https://api.anastasisapp.com`
 
-Parallel jobs:
+Production smoke checks retain `SMOKE_EMAIL` and `SMOKE_PASSWORD` as protected GitHub environment secrets. Production requires reviewers. There are no `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_SSH_KEY`, `DEPLOY_HOST_KEY_FINGERPRINT`, `DEPLOY_PORT`, `APP_ENV_FILE`, AWS access-key, or GHCR PAT secrets.
 
-- `compile`: `./mvnw -q -DskipTests compile`
-- `unit`: `./mvnw -q test jacoco:report -Dgroups=!experimental`
-- `integration`: `./mvnw -q -Ptest verify -DskipApiTests=true`
-- `checkstyle`: `./mvnw -q checkstyle:check`
-- `spotbugs`: `./mvnw -q -DskipTests compile spotbugs:check`
-- `api`: optional, enabled only when repository variable `CI_RUN_API_TESTS=true`
+OIDC trust must restrict the backend deployment roles to this repository and the exact GitHub environment subject. Production trust must not include staging or arbitrary branches.
 
-Artifacts:
+## Runtime parameter contract
 
-- Surefire reports
-- Failsafe reports
-- JaCoCo report
-- Allure raw results
+Runtime parameters use one SSM parameter per environment variable:
 
-`pom.xml` is aligned so:
-
-- Java stays on `21`
-- default `verify` runs unit tests plus stable integration tests
-- `-Ptest` is the integration-only CI slice
-- `-Papi-tests` is the black-box API slice
-- tests tagged `experimental` stay excluded by default
-
-## Security gate behavior
-
-`security.yml` has two roles:
-
-Push / PR gate:
-
-- OWASP Dependency-Check
-- Gitleaks secret scanning
-
-Post-image supply-chain scan:
-
-- Trivy scan against the pushed image digest
-- SBOM generation
-
-Artifacts:
-
-- dependency check reports
-- gitleaks SARIF
-- Trivy SARIF
-- SBOM JSON
-
-## Smoke checks
-
-Staging and production both run:
-
-1. `GET /actuator/health`
-2. `POST /api/v1/auth/login`
-3. `GET /api/v1/users/me/profile`
-4. one tenant-scoped request using `SMOKE_TENANT_PATH`
-
-The workflows intentionally use dedicated operational credentials rather than test-only endpoints so the release gate checks real behavior.
-
-## Required GitHub configuration
-
-Use GitHub Environments for `staging` and `production`.
-
-Environment secrets required for both:
-
-- `DEPLOY_HOST`
-- `DEPLOY_USER`
-- `DEPLOY_SSH_KEY`
-- `APP_ENV_FILE`
-- `PUBLIC_BASE_URL`
-- `SMOKE_EMAIL`
-- `SMOKE_PASSWORD`
-- `SMOKE_TENANT_PATH`
-- `SMOKE_TENANT_ID` optional when the tenant endpoint requires the header
-
-Additional `staging` environment secrets:
-
-- `K6_OWNER_EMAIL`
-- `K6_OWNER_PASSWORD`
-- `K6_OWNER_PHONE` optional
-
-Repository variables:
-
-- `CI_RUN_API_TESTS`: set to `true` only when the CI host should run the API suite
-- `CI_API_BASE_URL`: required when `CI_RUN_API_TESTS=true`
-
-Branch protection on `main` and `staging` should require:
-
-- `CI Gate`
-- `Security Gate`
-
-`production` environment approval should remain mandatory for `promote-production.yml`.
-
-## APP_ENV_FILE format
-
-`APP_ENV_FILE` should contain the complete runtime environment body for the target environment, for example:
-
-```dotenv
-SPRING_PROFILES_ACTIVE=staging
-COMPOSE_PROJECT_NAME=anastasis-staging
-DB_HOST=anastasis-staging.cluster-xxxxxx.us-east-2.rds.amazonaws.com
-DB_PORT=5432
-DB_NAME=anastasia_staging
-DB_USER=anastasis_staging
-DB_PASSWORD=...
-BACKEND_HOST_PORT=8081
-
-APP_FRONTEND_BASE_URL=https://staging.anastasisapp.com
-APP_BACKEND_BASE_URL=https://staging-api.anastasisapp.com
-APP_CORS_ALLOWED_ORIGINS=https://staging.anastasisapp.com
-APP_AUTH_REFRESH_COOKIE_DOMAIN=anastasisapp.com
-APP_AUTH_REFRESH_COOKIE_SAME_SITE=None
-
-ANASTASIA_JWT_CURRENT_SECRET=...
-ANASTASIA_JWT_PREVIOUS_SECRET=
-PLATFORM_ADMIN_SECRET=...
-
-AWS_ACCESS_KEY_ID=...
-AWS_SECRET_ACCESS_KEY=...
-AWS_REGION=us-east-2
-AWS_S3_BUCKET=anastasis-staging-assets
-AWS_S3_PREFIX=staging
-
-MAIL_HOST=email-smtp.us-east-2.amazonaws.com
-MAIL_PORT=587
-MAIL_USERNAME=...
-MAIL_PASSWORD=...
-MAIL_FROM=noreply@anastasisapp.com
-MAIL_PROTOCOL=smtp
-MAIL_SMTP_AUTH=true
-MAIL_STARTTLS_ENABLE=true
-MAIL_STARTTLS_REQUIRED=true
-
-APP_OPERATIONAL_SEEDING_ENABLED=true
-APP_OPERATIONAL_SEEDING_RESET=false
-APP_OPERATIONAL_SEEDING_TENANT_SLUG=anastasis-staging
-APP_OPERATIONAL_SEEDING_TENANT_DISPLAY_NAME=Anastasis Staging
-APP_OPERATIONAL_SEEDING_TENANT_OWNER_NAME=Anastasis User
-APP_OPERATIONAL_SEEDING_TENANT_OWNER_EMAIL=anastasis-user@staging.anastasisapp.com
-APP_OPERATIONAL_SEEDING_TENANT_OWNER_PHONE=+1 555 010 4100
-APP_OPERATIONAL_SEEDING_TENANT_BILLING_EMAIL=billing@staging.anastasisapp.com
-APP_OPERATIONAL_SEEDING_OWNER_PASSWORD=...
-APP_OPERATIONAL_SEEDING_CHURCH_NAME=Anastasis Church
-APP_OPERATIONAL_SEEDING_CHURCH_EMAIL=anastasis-church@staging.anastasisapp.com
-APP_OPERATIONAL_SEEDING_CHURCH_PHONE=+1 555 010 4101
+```text
+/anastasis/staging/runtime/DB_HOST
+/anastasis/staging/runtime/DB_NAME
+/anastasis/staging/runtime/DB_USER
+/anastasis/staging/runtime/DB_PASSWORD
+/anastasis/staging/runtime/AWS_REGION
+/anastasis/staging/runtime/AWS_S3_BUCKET
+/anastasis/staging/runtime/ANASTASIA_JWT_CURRENT_SECRET
+...
 ```
 
-The staging S3 bucket must also allow browser uploads from the staging frontend origin. Presigned image uploads generated by the backend sign the `Content-Type` header, so the bucket CORS policy must allow the staging site and preflighted `PUT` requests. Apply a bucket CORS configuration equivalent to:
+Parameter leaf names must match `^[A-Z][A-Z0-9_]*$`; the host helper rejects unsafe names, multiline values, and any unresolved `PENDING_MANUAL_CONFIGURATION` sentinel. Non-secrets use `String`; runtime secrets use `SecureString`.
 
-```json
-[
-  {
-    "AllowedOrigins": ["https://staging.anastasisapp.com"],
-    "AllowedMethods": ["GET", "HEAD", "PUT"],
-    "AllowedHeaders": ["*"],
-    "ExposeHeaders": ["ETag"]
-  }
-]
-```
+`DB_USER` and `DB_PASSWORD` identify a dedicated application role, not the RDS master user. The RDS-managed master secret is limited to an approved database bootstrap/rotation procedure that creates or rotates this role. Terraform owns the SSM parameter metadata but never receives the real password; GitHub receives neither credential.
 
-Without that bucket-side CORS policy, browsers will fail the S3 preflight request before the upload starts, even when the presigned URL itself is valid.
+## SES API configuration
 
-`BACKEND_HOST_PORT` controls the private Docker host port exposed on the EC2 instance. The backend process inside the container remains pinned to internal HTTP `8080`, so deployment env files should not set `SERVER_PORT`.
+Mail is sent with the AWS SDK SES v2 API through the instance role. SMTP host/user/password variables are obsolete.
 
-Public HTTPS should stay on `443` at the reverse proxy or CDN layer. Do not point browsers to `:8080` or `:8081`, and do not treat either port as the public API contract.
+Relevant variables:
 
-`DB_HOST` in staging and production must point to the managed database endpoint. Do not set it to `postgres`, `localhost`, or `127.0.0.1`, because the EC2-local Postgres container is no longer part of the deploy path.
+- `APP_EMAIL_FROM_NAME=Anastasis`
+- `APP_EMAIL_FROM_ADDRESS=noreply@anastasisapp.com` in production
+- `NOTIFICATION_EMAIL_ENABLED=true|false`
+- `NOTIFICATION_EMAIL_RECIPIENT_ALLOWLIST=address1,address2` in non-production when email is enabled
+- `SES_SNS_TOPIC_ARNS=<exact environment feedback topic ARNs>`
 
-The workflow writes this value to `.env.staging` or `.env.production` on the runner, uploads it to the host, and never echoes the contents in logs.
+Dev and staging default to email disabled. Startup validation rejects enabled dev/staging email without a recipient allowlist. Production may use an empty allowlist after SES production access is approved.
 
-Production should mirror the same structure with:
+## Asset delivery contract
 
-- `SPRING_PROFILES_ACTIVE=prod`
-- `COMPOSE_PROJECT_NAME=anastasis-production`
-- `BACKEND_HOST_PORT=8080`
-- `DB_NAME=anastasia`
-- `DB_USER=anastasis_prod`
-- `APP_BACKEND_BASE_URL=https://api.anastasisapp.com`
-- `AWS_S3_BUCKET=anastasis-production-assets`
-- `AWS_S3_PREFIX=production`
+New S3 uploads are private by default:
 
-If both environments run on the same EC2 instance, keep separate internal host ports such as `8081` for staging and `8080` for production, but route both public domains over HTTPS `443` at the proxy layer.
+- upload-intent responses contain no durable/direct object URL;
+- finalization verifies object key, media type, and size;
+- an authorized read generates a five-minute presigned GET URL;
+- signed URLs are not cached;
+- self, shared-group relationship, or explicit staff/admin permissions are evaluated server-side.
 
-## Promotion process
+This is the secure backend foundation, not the end of the migration. Before production, durable DTO/form fields must store an opaque asset reference rather than a URL. Parent response mappers must issue an authorized short-lived delivery URL, and Angular must stop reconstructing URLs from S3 keys/CDN bases or persisting expiring URLs. Public branding/event assets require a separate explicit-public prefix and policy. Membership-card objects remain private.
 
-1. Merge or cherry-pick the release candidate onto `staging`.
-2. Wait for `CI`, `Security`, `Build Image`, `Deploy Staging`, and `K6 Load` to pass.
-3. Run `Promote Production`.
-4. Provide the `Build Image` run id from the successful `staging` build.
-5. Approve the `production` environment deployment.
-6. Confirm the production smoke checks pass.
+## Rollback and diagnostics
 
-## Rollback process
+Rollback copies `previous.env` to `current.env`, pulls that immutable digest, starts it with the current runtime secrets/configuration, and performs a local health check. Database migrations must therefore remain backward compatible across one release; image rollback does not reverse Flyway migrations.
 
-1. Run `Rollback`.
-2. Choose `staging` or `production`.
-3. The workflow selects the correct environment root (`/opt/anastasis-staging` or `/opt/anastasis-production`), restores that environment's `previous.env`, redeploys the prior digest, and reruns health/login validation.
+On failure, workflows request diagnostics through SSM and upload command stdout/stderr. They do not open SSH or copy secret-bearing host files. Production automatically attempts the previous image after a failed deployment/smoke check.
 
-## Failure diagnostics
+## Operational cautions
 
-On deployment failure the workflows capture and upload:
-
-- `docker compose ps`
-- backend container logs (`--tail=200`)
-- actuator health payload
-- smoke-test response payloads
-
-That keeps staging and production failures diagnosable from Actions without logging into the server first.
+- The host helper is infrastructure bootstrap code. Changes require both backend review and Terraform/bootstrap rollout planning.
+- A public GHCR visibility change will break anonymous pulls; fix visibility instead of adding a broad PAT by default.
+- SSM command success proves the host action completed, not that Cloudflare/public traffic works; public health checks remain required.
+- Do not run multiple application instances with the same environment tag until the workflow is deliberately redesigned for rolling deployment.
+- Application deployment and Terraform apply remain separate authorities.

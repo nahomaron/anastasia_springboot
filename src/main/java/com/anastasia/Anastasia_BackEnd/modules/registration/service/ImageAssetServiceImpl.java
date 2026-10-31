@@ -23,8 +23,6 @@ import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.cache.annotation.CachePut;
-import org.springframework.cache.annotation.Cacheable;
 import org.springframework.core.env.Environment;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
@@ -167,7 +165,7 @@ public class ImageAssetServiceImpl implements ImageAssetService {
             PresignedUrlResponse response = s3Service.generatePresignedUploadUrl(objectKey, normalizedContentType);
             response.setUploadId(intent.getId());
             response.setObjectKey(objectKey);
-            response.setObjectUrl(s3Service.buildObjectUrl(objectKey));
+            response.setObjectUrl(null);
             response.setContentType(normalizedContentType);
             return response;
         } catch (RuntimeException ex) {
@@ -180,7 +178,6 @@ public class ImageAssetServiceImpl implements ImageAssetService {
         }
     }
 
-    @CachePut(value = "imageAssets", key = "#root.target.buildImageAssetCacheKey(#ownerType, #ownerId)")
     @Override
     public ImageAssetDTO saveImageAsset(String ownerType, String ownerId, FinalizeImageUploadRequest request) {
         ImageAssetType imageAssetType = resolveImageAssetType(ownerType);
@@ -206,7 +203,7 @@ public class ImageAssetServiceImpl implements ImageAssetService {
         imageAsset.setOwnerId(resolvedOwnerId);
         imageAsset.setTenantId(tenantId);
         imageAsset.setImageAssetType(imageAssetType);
-        imageAsset.setImageUrl(metadata.objectUrl());
+        imageAsset.setImageUrl("private-asset:pending");
         imageAsset.setImageSize(trimToNull(request.getImageSize()));
         imageAsset.setStorageProvider(ImageStorageProvider.S3);
         imageAsset.setObjectKey(metadata.objectKey());
@@ -222,10 +219,11 @@ public class ImageAssetServiceImpl implements ImageAssetService {
         uploadIntentRepository.save(intent);
 
         ImageAssetEntity saved = imageAssetRepository.save(imageAsset);
-        return new ImageAssetDTO(saved.getImageUrl(), saved.getImageSize());
+        saved.setImageUrl("private-asset:" + saved.getId());
+        saved = imageAssetRepository.save(saved);
+        return toAuthorizedDto(saved);
     }
 
-    @Cacheable(value = "imageAssets", key = "#root.target.buildImageAssetCacheKey(#ownerType, #ownerId)")
     @Override
     public ImageAssetDTO getImageAsset(String ownerType, String ownerId) {
         ImageAssetType imageAssetType = resolveImageAssetType(ownerType);
@@ -233,8 +231,15 @@ public class ImageAssetServiceImpl implements ImageAssetService {
         UUID resolvedOwnerId = resolveAndAuthorizeOwner(imageAssetType, ownerId, tenantId, requireCurrentUserId(), ImageAssetAccess.READ);
 
         return imageAssetRepository.findByTenantIdAndOwnerIdAndImageAssetTypeAndDeletedAtIsNull(tenantId, resolvedOwnerId, imageAssetType)
-                .map(a -> new ImageAssetDTO(a.getImageUrl(), a.getImageSize()))
+                .map(this::toAuthorizedDto)
                 .orElseThrow(() -> new EntityNotFoundException("Image asset not found"));
+    }
+
+    private ImageAssetDTO toAuthorizedDto(ImageAssetEntity asset) {
+        String resolvedUrl = StringUtils.hasText(asset.getObjectKey())
+                ? s3Service.generatePresignedDownloadUrl(asset.getObjectKey())
+                : asset.getImageUrl();
+        return new ImageAssetDTO(resolvedUrl, asset.getImageSize());
     }
 
     private ImageAssetType resolveImageAssetType(String ownerType) {
@@ -273,7 +278,11 @@ public class ImageAssetServiceImpl implements ImageAssetService {
         if (imageAssetType == ImageAssetType.USER) {
             UUID userOwnerId = parseUuidOwnerId(normalizedOwnerId);
             Set<String> allowedAuthorities = access == ImageAssetAccess.READ ? USER_READ_AUTHORITIES : USER_WRITE_AUTHORITIES;
-            if (!userOwnerId.equals(currentUserId) && !currentUserHasAnyAuthority(allowedAuthorities)) {
+            boolean relationshipAllowsRead = access == ImageAssetAccess.READ
+                    && groupRepository.usersShareGroup(tenantId, currentUserId, userOwnerId);
+            if (!userOwnerId.equals(currentUserId)
+                    && !relationshipAllowsRead
+                    && !currentUserHasAnyAuthority(allowedAuthorities)) {
                 throw new ResponseStatusException(HttpStatus.FORBIDDEN, "You cannot access images for another user.");
             }
             return userOwnerId;
@@ -485,7 +494,7 @@ public class ImageAssetServiceImpl implements ImageAssetService {
         return new PresignedUrlResponse(
                 uploadId,
                 objectKey,
-                s3Service.buildObjectUrl(objectKey),
+                null,
                 "http://localhost/mock-presigned-url",
                 contentType
         );

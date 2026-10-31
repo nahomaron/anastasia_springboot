@@ -8,7 +8,7 @@ package com.anastasia.Anastasia_BackEnd.common.aws;
 public interface S3Service {
     PresignedUrlResponse generatePresignedUploadUrl(String objectKey, String contentType);
 
-    StoredObjectMetadata verifyUploadedObject(String objectKey);
+    String generatePresignedDownloadUrl(String objectKey);
 
-    String buildObjectUrl(String objectKey);
+    StoredObjectMetadata verifyUploadedObject(String objectKey);
 }

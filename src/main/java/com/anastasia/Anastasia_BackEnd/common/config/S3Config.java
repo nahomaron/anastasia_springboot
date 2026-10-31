@@ -27,7 +27,7 @@ public class S3Config {
     @Value("${aws.secretKey:test}")
     private String awsSecretKey;
 
-    @Value("${aws.region:us-east-1}")
+    @Value("${aws.region:us-east-2}")
     private String region;
 
     @Value("${aws.s3.endpoint:http://localhost:4566}")

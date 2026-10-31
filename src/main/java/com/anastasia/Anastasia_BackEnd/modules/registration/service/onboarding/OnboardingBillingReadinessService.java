@@ -34,8 +34,8 @@ public class OnboardingBillingReadinessService {
         boolean jwtSecretConfigured = isSet("app.auth.jwt-current-secret");
         boolean platformAdminBootstrapEnabled = environment.getProperty("app.platform-admin.bootstrap-enabled", Boolean.class, false);
         boolean platformAdminSecretConfigured = isSet("app.platform-admin.secret");
-        boolean mailSenderConfigured = isSet("spring.mail.from");
-        boolean mailCredentialsConfigured = isSet("spring.mail.username") && isSet("spring.mail.password");
+        boolean sesSenderConfigured = isSet("app.email.from-address");
+        boolean sesRegionConfigured = isSet("aws.region");
         boolean s3BucketConfigured = isSet("aws.s3.bucket");
         boolean refreshCookieSecure = environment.getProperty("app.auth.refresh-cookie.secure", Boolean.class, false);
         String refreshCookieSameSite = environment.getProperty("app.auth.refresh-cookie.same-site", "Lax");
@@ -70,11 +70,11 @@ public class OnboardingBillingReadinessService {
         if (platformAdminBootstrapEnabled && !platformAdminSecretConfigured) {
             missing.add("app.platform-admin.secret (env: PLATFORM_ADMIN_SECRET)");
         }
-        if (!mailSenderConfigured) {
-            missing.add("spring.mail.from (env: MAIL_FROM)");
+        if (!sesSenderConfigured) {
+            missing.add("app.email.from-address (env: APP_EMAIL_FROM_ADDRESS)");
         }
-        if (!mailCredentialsConfigured) {
-            missing.add("spring.mail.username/password (env: MAIL_USERNAME, MAIL_PASSWORD)");
+        if (!sesRegionConfigured) {
+            missing.add("aws.region (env: AWS_REGION)");
         }
         if (!s3BucketConfigured) {
             missing.add("aws.s3.bucket (env: AWS_S3_BUCKET)");
@@ -91,10 +91,6 @@ public class OnboardingBillingReadinessService {
         if (!"None".equalsIgnoreCase(onboardingAccessCookieSameSite)) {
             missing.add("app.onboarding.access-cookie.same-site should be None for cross-site onboarding over HTTPS");
         }
-        if (!notificationEmailEnabled) {
-            missing.add("notification.email.enabled should remain true for onboarding email flows");
-        }
-
         Map<String, Object> application = new LinkedHashMap<>();
         application.put("environment", environment.getProperty("app.env", "unknown"));
         application.put("frontendBaseUrlConfigured", frontendBaseUrlConfigured);
@@ -113,8 +109,9 @@ public class OnboardingBillingReadinessService {
 
         Map<String, Object> delivery = new LinkedHashMap<>();
         delivery.put("notificationEmailEnabled", notificationEmailEnabled);
-        delivery.put("mailSenderConfigured", mailSenderConfigured);
-        delivery.put("mailCredentialsConfigured", mailCredentialsConfigured);
+        delivery.put("sesApiSenderConfigured", sesSenderConfigured);
+        delivery.put("sesRegionConfigured", sesRegionConfigured);
+        delivery.put("sesUsesInstanceRole", true);
 
         Map<String, Object> storage = new LinkedHashMap<>();
         storage.put("s3BucketConfigured", s3BucketConfigured);

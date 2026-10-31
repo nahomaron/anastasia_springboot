@@ -4,18 +4,18 @@ on:
   workflow_dispatch:
     inputs:
       build_run_id:
-        description: Build Image workflow run id that produced release-manifest.json
+        description: Successful staging Build Image run that produced release-manifest.json
         required: true
         type: string
       release_version:
-        description: Optional release label or tag for the deployment summary
+        description: Optional release label for the deployment summary
         required: false
         type: string
 
 permissions:
   contents: read
   actions: read
-  packages: read
+  id-token: write
 
 jobs:
   promote-production:
@@ -23,45 +23,26 @@ jobs:
     timeout-minutes: 40
     environment: production
     concurrency:
-      group: promote-production
+      group: deploy-production
       cancel-in-progress: false
     env:
-      REMOTE_ROOT: /opt/anastasis-production
-      COMPOSE_PROJECT_NAME: anastasis-production
-      DEPLOY_PORT: ${{ vars.DEPLOY_PORT }}
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-2' }}
+      DIAGNOSTICS_DIR: diagnostics
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Verify build run targets staging
+      - name: Verify successful staging build
         uses: actions/github-script@v7
         with:
           script: |
-            const owner = context.repo.owner;
-            const repo = context.repo.repo;
-            const runId = Number('${{ inputs.build_run_id }}');
-
             const { data: run } = await github.rest.actions.getWorkflowRun({
-              owner,
-              repo,
-              run_id: runId,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              run_id: Number('${{ inputs.build_run_id }}'),
             });
-
-            if (run.name !== 'Build Image') {
-              core.setFailed(`Workflow run ${runId} is not a Build Image run.`);
-              return;
+            if (run.name !== 'Build Image' || run.conclusion !== 'success' || run.head_branch !== 'staging') {
+              core.setFailed(`Run ${run.id} is not a successful staging Build Image run.`);
             }
 
-            if (run.conclusion !== 'success') {
-              core.setFailed(`Workflow run ${runId} did not succeed.`);
-              return;
-            }
-
-            if (run.head_branch !== 'staging') {
-              core.setFailed(`Workflow run ${runId} was built from '${run.head_branch}', not 'staging'.`);
-              return;
-            }
-
-      - name: Download release manifest
+      - name: Download immutable release manifest
         uses: actions/download-artifact@v4
         with:
           name: release-manifest
@@ -69,7 +50,7 @@ jobs:
           run-id: ${{ inputs.build_run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Parse manifest
+      - name: Parse and validate release manifest
         id: manifest
         run: |
           python3 - <<'PY'
@@ -78,231 +59,86 @@ jobs:
           from pathlib import Path
 
           manifest = json.loads(Path("artifacts/release-manifest/release-manifest.json").read_text())
-          image_ref = f"{manifest['image_repo']}@{manifest['image_digest']}"
-          source_branch = manifest.get("source_branch", "")
-          if source_branch != "staging":
-              raise SystemExit(f"release-manifest source_branch must be 'staging', got '{source_branch}'")
-          output = Path(os.environ["GITHUB_OUTPUT"])
-          with output.open("a", encoding="utf-8") as fh:
-              fh.write(f"git_sha={manifest['git_sha']}\n")
-              fh.write(f"source_branch={source_branch}\n")
-              fh.write(f"image_ref={image_ref}\n")
-              fh.write(f"built_at={manifest['built_at']}\n")
+          if manifest.get("source_branch") != "staging":
+              raise SystemExit("Production accepts only staging release manifests.")
+          required_platforms = {"linux/amd64", "linux/arm64"}
+          if not required_platforms.issubset(set(manifest.get("platforms", []))):
+              raise SystemExit("Release manifest has not passed the multi-architecture build contract.")
+          values = {
+              "git_sha": manifest["git_sha"],
+              "image_ref": f"{manifest['image_repo']}@{manifest['image_digest']}",
+              "built_at": manifest["built_at"],
+          }
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+              for key, value in values.items():
+                  output.write(f"{key}={value}\n")
           PY
 
-      - name: Verify staging and k6 gates
+      - name: Verify staging and load-test gates
         uses: actions/github-script@v7
         env:
           TARGET_SHA: ${{ steps.manifest.outputs.git_sha }}
         with:
           script: |
-            const owner = context.repo.owner;
-            const repo = context.repo.repo;
-            const sha = process.env.TARGET_SHA;
-            const workflows = ['deploy-staging.yml', 'k6-load.yml'];
-
-            for (const workflowId of workflows) {
+            for (const workflowId of ['deploy-staging.yml', 'k6-load.yml']) {
               const runs = await github.rest.actions.listWorkflowRuns({
-                owner,
-                repo,
+                owner: context.repo.owner,
+                repo: context.repo.repo,
                 workflow_id: workflowId,
-                head_sha: sha,
+                head_sha: process.env.TARGET_SHA,
                 per_page: 20,
               });
-
-              const success = runs.data.workflow_runs.find((run) => run.conclusion === 'success');
-              if (!success) {
-                core.setFailed(`Required gate ${workflowId} has not succeeded for ${sha}`);
+              if (!runs.data.workflow_runs.some(run => run.conclusion === 'success')) {
+                core.setFailed(`Required gate ${workflowId} has not succeeded for ${process.env.TARGET_SHA}`);
                 return;
               }
             }
 
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: actions/checkout@v4
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Validate published image digest
-        run: docker buildx imagetools inspect "${{ steps.manifest.outputs.image_ref }}"
+          ref: ${{ steps.manifest.outputs.git_sha }}
 
-      - name: Write production environment file
-        env:
-          APP_ENV_FILE: ${{ secrets.APP_ENV_FILE }}
+      - name: Configure short-lived production AWS credentials
+        uses: aws-actions/configure-aws-credentials@v6.3.0
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: gha-anastasis-production-deploy
+
+      - name: Deploy through SSM Run Command
+        id: deploy
         run: |
-          test -n "$APP_ENV_FILE"
-          printf '%s\n' "$APP_ENV_FILE" > .env.production
-
-      - name: Validate production database target
-        run: |
-          DB_HOST_VALUE="$(grep '^DB_HOST=' .env.production | cut -d= -f2- || true)"
-          if [[ -z "${DB_HOST_VALUE}" ]]; then
-            echo "DB_HOST is missing from production APP_ENV_FILE" >&2
-            exit 1
-          fi
-          case "${DB_HOST_VALUE}" in
-            postgres|localhost|127.0.0.1)
-              echo "Production DB_HOST must point to RDS, not ${DB_HOST_VALUE}" >&2
-              exit 1
-              ;;
-          esac
-
-      - name: Configure SSH
-        env:
-          EXPECTED_HOST_KEY_FINGERPRINT: ${{ secrets.DEPLOY_HOST_KEY_FINGERPRINT }}
-        run: |
-          DEPLOY_PORT="${DEPLOY_PORT:-22}"
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
-          printf '%s\n' "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_ed25519
-          chmod 600 ~/.ssh/id_ed25519
-          ssh-keygen -y -f ~/.ssh/id_ed25519 > /dev/null
-          touch ~/.ssh/known_hosts
-          chmod 600 ~/.ssh/known_hosts
-          test -n "${EXPECTED_HOST_KEY_FINGERPRINT}"
-          HOST_KEY="$(ssh-keyscan -p "${DEPLOY_PORT}" -t ed25519 "${{ secrets.DEPLOY_HOST }}" 2>/dev/null)"
-          test -n "${HOST_KEY}"
-          SCANNED_FINGERPRINT="$(printf '%s\n' "${HOST_KEY}" | ssh-keygen -lf - | awk 'NR==1 {print $2}')"
-          [[ "${SCANNED_FINGERPRINT}" == "${EXPECTED_HOST_KEY_FINGERPRINT}" ]]
-          printf '%s\n' "${HOST_KEY}" >> ~/.ssh/known_hosts
-          ssh -p "${DEPLOY_PORT}" -o BatchMode=yes "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" "mkdir -p '${REMOTE_ROOT}'"
-
-      - name: Upload compose bundle
-        run: |
-          DEPLOY_PORT="${DEPLOY_PORT:-22}"
-          scp -P "${DEPLOY_PORT}" compose.yaml docker-compose.production.yml .env.production scripts/prune_backend_images.sh \
-            "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:${REMOTE_ROOT}/"
-
-      - name: Promote exact image digest to production
-        run: |
-          DEPLOY_PORT="${DEPLOY_PORT:-22}"
-          ssh -p "${DEPLOY_PORT}" "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" \
-            "REMOTE_ROOT='${REMOTE_ROOT}' COMPOSE_PROJECT_NAME='${COMPOSE_PROJECT_NAME}' IMAGE_REF='${{ steps.manifest.outputs.image_ref }}' GIT_SHA='${{ steps.manifest.outputs.git_sha }}' BUILT_AT='${{ steps.manifest.outputs.built_at }}' bash -s" <<'EOF'
-          set -euo pipefail
-          mkdir -p "${REMOTE_ROOT}/releases" "${REMOTE_ROOT}/diagnostics"
-          cd "${REMOTE_ROOT}"
-
-          if [ -f releases/current.env ]; then
-            cp releases/current.env releases/previous.env
-          fi
-
-          printf '%s\n' \
-            "BACKEND_IMAGE=${IMAGE_REF}" \
-            "GIT_SHA=${GIT_SHA}" \
-            "DEPLOYED_AT=${BUILT_AT}" > releases/current.env
-
-          docker pull "${IMAGE_REF}"
-          docker compose -p "${COMPOSE_PROJECT_NAME}" --env-file releases/current.env --env-file .env.production \
-            -f compose.yaml -f docker-compose.production.yml rm -sf postgres || true
-          docker compose -p "${COMPOSE_PROJECT_NAME}" --env-file releases/current.env --env-file .env.production \
-            -f compose.yaml -f docker-compose.production.yml up -d --no-deps backend
-          EOF
+          scripts/ssm_run_command.sh deploy production \
+            "${{ steps.manifest.outputs.image_ref }}" \
+            "${{ steps.manifest.outputs.git_sha }}"
 
       - name: Run production smoke checks
         env:
-          BASE_URL: ${{ secrets.PUBLIC_BASE_URL }}
+          BASE_URL: ${{ vars.PUBLIC_BASE_URL }}
           SMOKE_EMAIL: ${{ secrets.SMOKE_EMAIL }}
           SMOKE_PASSWORD: ${{ secrets.SMOKE_PASSWORD }}
-          SMOKE_TENANT_PATH: ${{ secrets.SMOKE_TENANT_PATH }}
-          SMOKE_TENANT_ID: ${{ secrets.SMOKE_TENANT_ID }}
         run: |
-          mkdir -p diagnostics
-          curl -fsS "${BASE_URL}/actuator/health" -o diagnostics/production-health.json
+          test -n "${BASE_URL}"
+          curl --fail --silent --show-error \
+            "${BASE_URL}/actuator/health" \
+            --output diagnostics/production-health.json
+          test -n "${SMOKE_EMAIL}"
+          test -n "${SMOKE_PASSWORD}"
+          LOGIN_STATUS="$(curl --silent --show-error \
+            --output diagnostics/production-login.json \
+            --write-out '%{http_code}' \
+            --header 'Content-Type: application/json' \
+            --data "{\"email\":\"${SMOKE_EMAIL}\",\"password\":\"${SMOKE_PASSWORD}\"}" \
+            "${BASE_URL}/api/v1/auth/login")"
+          test "${LOGIN_STATUS}" = "200"
 
-          for required in SMOKE_EMAIL SMOKE_PASSWORD SMOKE_TENANT_PATH; do
-            if [[ -z "${!required}" ]]; then
-              echo "Missing required production smoke secret: ${required}" >&2
-              exit 1
-            fi
-          done
-
-          LOGIN_STATUS=$(curl -sS -o diagnostics/production-login.json -w "%{http_code}" \
-            -H "Content-Type: application/json" \
-            -d "{\"email\":\"${SMOKE_EMAIL}\",\"password\":\"${SMOKE_PASSWORD}\"}" \
-            "${BASE_URL}/api/v1/auth/login")
-          [[ "${LOGIN_STATUS}" == "200" ]]
-
-          ACCESS_TOKEN=$(python3 - <<'PY'
-          import json
-          from pathlib import Path
-          data = json.loads(Path("diagnostics/production-login.json").read_text())
-          print(data.get("accessToken", ""))
-          PY
-          )
-          [[ -n "${ACCESS_TOKEN}" ]]
-
-          PROFILE_STATUS=$(curl -sS -o diagnostics/production-profile.json -w "%{http_code}" \
-            -H "Authorization: Bearer ${ACCESS_TOKEN}" \
-            "${BASE_URL}/api/v1/users/me/profile")
-          [[ "${PROFILE_STATUS}" == "200" ]]
-
-          TENANT_STATUS=$(curl -sS -o diagnostics/production-tenant.json -w "%{http_code}" \
-            -H "Authorization: Bearer ${ACCESS_TOKEN}" \
-            "${BASE_URL}${SMOKE_TENANT_PATH}")
-          if [[ "${TENANT_STATUS}" != "200" && -n "${SMOKE_TENANT_ID}" ]]; then
-            TENANT_STATUS=$(curl -sS -o diagnostics/production-tenant.json -w "%{http_code}" \
-              -H "Authorization: Bearer ${ACCESS_TOKEN}" \
-              -H "X-Tenant-ID: ${SMOKE_TENANT_ID}" \
-              "${BASE_URL}${SMOKE_TENANT_PATH}")
-          fi
-          [[ "${TENANT_STATUS}" == "200" ]]
-
-      - name: Prune stale backend images on remote host
-        if: success()
-        env:
-          IMAGE_REPO: ghcr.io/${{ github.repository_owner }}/anastasia-backend
-        run: |
-          DEPLOY_PORT="${DEPLOY_PORT:-22}"
-          ssh -p "${DEPLOY_PORT}" "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" \
-            "chmod +x '${REMOTE_ROOT}/prune_backend_images.sh' && '${REMOTE_ROOT}/prune_backend_images.sh' '${IMAGE_REPO}'"
-
-      - name: Capture production disk diagnostics
-        if: always()
-        run: |
-          DEPLOY_PORT="${DEPLOY_PORT:-22}"
-          mkdir -p diagnostics
-          ssh -p "${DEPLOY_PORT}" "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" \
-            "df -h / && echo && docker system df" > diagnostics/production-disk-usage.txt || true
-
-      - name: Disable EC2 production postgres container
-        if: success()
-        run: |
-          DEPLOY_PORT="${DEPLOY_PORT:-22}"
-          ssh -p "${DEPLOY_PORT}" "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" \
-            "cd '${REMOTE_ROOT}' && docker compose -p '${COMPOSE_PROJECT_NAME}' --env-file releases/current.env --env-file .env.production -f compose.yaml -f docker-compose.production.yml rm -sf postgres || true"
-
-      - name: Capture remote diagnostics before rollback
+      - name: Capture host diagnostics before rollback
         if: failure()
-        run: |
-          DEPLOY_PORT="${DEPLOY_PORT:-22}"
-          mkdir -p diagnostics/remote
-          ssh -p "${DEPLOY_PORT}" "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" \
-            "REMOTE_ROOT='${REMOTE_ROOT}' COMPOSE_PROJECT_NAME='${COMPOSE_PROJECT_NAME}' bash -s" <<'EOF'
-          set -euo pipefail
-          cd "${REMOTE_ROOT}"
-          docker compose -p "${COMPOSE_PROJECT_NAME}" --env-file releases/current.env --env-file .env.production \
-            -f compose.yaml -f docker-compose.production.yml ps > diagnostics/compose-ps.txt || true
-          docker compose -p "${COMPOSE_PROJECT_NAME}" --env-file releases/current.env --env-file .env.production \
-            -f compose.yaml -f docker-compose.production.yml logs --tail=200 backend > diagnostics/backend.log || true
-          curl -sS http://localhost:8080/actuator/health > diagnostics/health.json || true
-          EOF
-          scp -P "${DEPLOY_PORT}" -r "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:${REMOTE_ROOT}/diagnostics/." diagnostics/remote/ || true
+        run: scripts/ssm_run_command.sh diagnostics production || true
 
-      - name: Roll back production to previous release
+      - name: Roll back failed production deployment
         if: failure()
-        run: |
-          DEPLOY_PORT="${DEPLOY_PORT:-22}"
-          ssh -p "${DEPLOY_PORT}" "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" \
-            "REMOTE_ROOT='${REMOTE_ROOT}' COMPOSE_PROJECT_NAME='${COMPOSE_PROJECT_NAME}' bash -s" <<'EOF'
-          set -euo pipefail
-          cd "${REMOTE_ROOT}"
-          test -f releases/previous.env
-          cp releases/previous.env releases/current.env
-          docker compose -p "${COMPOSE_PROJECT_NAME}" --env-file releases/current.env --env-file .env.production \
-            -f compose.yaml -f docker-compose.production.yml rm -sf postgres || true
-          docker compose -p "${COMPOSE_PROJECT_NAME}" --env-file releases/current.env --env-file .env.production \
-            -f compose.yaml -f docker-compose.production.yml up -d --no-deps backend
-          EOF
+        run: scripts/ssm_run_command.sh rollback production
 
       - name: Upload production diagnostics
         if: always()
@@ -313,13 +149,15 @@ jobs:
           if-no-files-found: ignore
 
       - name: Publish production summary
+        if: always()
         run: |
           {
-            echo "## Production Promotion"
+            echo "## Production promotion"
             echo
             echo "- Release: ${{ inputs.release_version || 'manual' }}"
             echo "- Build run: ${{ inputs.build_run_id }}"
             echo "- Git SHA: ${{ steps.manifest.outputs.git_sha }}"
             echo "- Image: \`${{ steps.manifest.outputs.image_ref }}\`"
-            echo "- URL: ${{ secrets.PUBLIC_BASE_URL }}"
+            echo "- Instance: \`${{ steps.deploy.outputs.instance_id }}\`"
+            echo "- SSM command: \`${{ steps.deploy.outputs.command_id }}\`"
           } >> "$GITHUB_STEP_SUMMARY"

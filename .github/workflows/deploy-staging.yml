@@ -7,19 +7,29 @@ run-name: >-
   }}
 
 on:
+  workflow_run:
+    workflows: ["Build Image"]
+    branches: [staging]
+    types: [completed]
   workflow_dispatch:
     inputs:
       build_run_id:
-        description: Build Image workflow run id that produced release-manifest.json
+        description: Successful Build Image run that produced release-manifest.json
         required: true
         type: string
 
 permissions:
   contents: read
   actions: read
+  id-token: write
 
 jobs:
   deploy-staging:
+    if: >-
+      ${{
+        (github.event_name == 'workflow_dispatch' && github.ref_name == 'staging') ||
+        (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success')
+      }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     environment: staging
@@ -27,47 +37,32 @@ jobs:
       group: deploy-staging
       cancel-in-progress: false
     env:
-      REMOTE_ROOT: /opt/anastasis-staging
-      COMPOSE_PROJECT_NAME: anastasis-staging
-      DEPLOY_PORT: ${{ vars.DEPLOY_PORT }}
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-2' }}
+      DIAGNOSTICS_DIR: diagnostics
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Resolve build run id
+      - name: Resolve build run
         id: run
         run: |
-          echo "build_run_id=${{ inputs.build_run_id }}" >> "$GITHUB_OUTPUT"
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            echo "build_run_id=${{ inputs.build_run_id }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "build_run_id=${{ github.event.workflow_run.id }}" >> "$GITHUB_OUTPUT"
+          fi
 
-      - name: Verify build run targets staging
+      - name: Verify successful staging build
         uses: actions/github-script@v7
         with:
           script: |
-            const owner = context.repo.owner;
-            const repo = context.repo.repo;
-            const runId = Number('${{ steps.run.outputs.build_run_id }}');
-
             const { data: run } = await github.rest.actions.getWorkflowRun({
-              owner,
-              repo,
-              run_id: runId,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              run_id: Number('${{ steps.run.outputs.build_run_id }}'),
             });
-
-            if (run.name !== 'Build Image') {
-              core.setFailed(`Workflow run ${runId} is not a Build Image run.`);
-              return;
+            if (run.name !== 'Build Image' || run.conclusion !== 'success' || run.head_branch !== 'staging') {
+              core.setFailed(`Run ${run.id} is not a successful staging Build Image run.`);
             }
 
-            if (run.conclusion !== 'success') {
-              core.setFailed(`Workflow run ${runId} did not succeed.`);
-              return;
-            }
-
-            if (run.head_branch !== 'staging') {
-              core.setFailed(`Workflow run ${runId} was built from '${run.head_branch}', not 'staging'.`);
-              return;
-            }
-
-      - name: Download release manifest
+      - name: Download immutable release manifest
         uses: actions/download-artifact@v4
         with:
           name: release-manifest
@@ -75,7 +70,7 @@ jobs:
           run-id: ${{ steps.run.outputs.build_run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Parse manifest
+      - name: Parse and validate release manifest
         id: manifest
         run: |
           python3 - <<'PY'
@@ -84,328 +79,53 @@ jobs:
           from pathlib import Path
 
           manifest = json.loads(Path("artifacts/release-manifest/release-manifest.json").read_text())
-          image_ref = f"{manifest['image_repo']}@{manifest['image_digest']}"
-          output = Path(os.environ["GITHUB_OUTPUT"])
-          with output.open("a", encoding="utf-8") as fh:
-              fh.write(f"git_sha={manifest['git_sha']}\n")
-              fh.write(f"source_branch={manifest.get('source_branch', '')}\n")
-              fh.write(f"image_ref={image_ref}\n")
-              fh.write(f"built_at={manifest['built_at']}\n")
-          source_branch = manifest.get("source_branch", "")
-          if source_branch != "staging":
-              raise SystemExit(f"release-manifest source_branch must be 'staging', got '{source_branch}'")
-          Path("staging-release.json").write_text(json.dumps({
+          if manifest.get("source_branch") != "staging":
+              raise SystemExit("Only staging release manifests may be deployed.")
+          required_platforms = {"linux/amd64", "linux/arm64"}
+          if not required_platforms.issubset(set(manifest.get("platforms", []))):
+              raise SystemExit("Release manifest has not passed the multi-architecture build contract.")
+          values = {
               "git_sha": manifest["git_sha"],
-              "build_run_id": os.environ["BUILD_RUN_ID"],
-              "source_branch": source_branch,
-              "staging_url": os.environ["APP_BACKEND_BASE_URL"],
-              "image_ref": image_ref,
+              "image_ref": f"{manifest['image_repo']}@{manifest['image_digest']}",
               "built_at": manifest["built_at"],
-          }, indent=2) + "\n", encoding="utf-8")
-          PY
-        env:
-          BUILD_RUN_ID: ${{ steps.run.outputs.build_run_id }}
-          APP_BACKEND_BASE_URL: ${{ vars.APP_BACKEND_BASE_URL }}
-
-      - name: Write staging environment file
-        env:
-          APP_ENV_FILE: ${{ secrets.APP_ENV_FILE }}
-        run: |
-          test -n "$APP_ENV_FILE"
-          printf '%s\n' "$APP_ENV_FILE" > .env.staging
-
-      - name: Validate staging database target
-        run: |
-          DB_HOST_VALUE="$(grep '^DB_HOST=' .env.staging | cut -d= -f2- || true)"
-          if [[ -z "${DB_HOST_VALUE}" ]]; then
-            echo "DB_HOST is missing from staging APP_ENV_FILE" >&2
-            exit 1
-          fi
-          case "${DB_HOST_VALUE}" in
-            postgres|localhost|127.0.0.1)
-              echo "Staging DB_HOST must point to RDS, not ${DB_HOST_VALUE}" >&2
-              exit 1
-              ;;
-          esac
-
-      - name: Configure SSH
-        env:
-          EXPECTED_HOST_KEY_FINGERPRINT: ${{ secrets.DEPLOY_HOST_KEY_FINGERPRINT }}
-        run: |
-          DEPLOY_PORT="${DEPLOY_PORT:-22}"
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
-          printf '%s\n' "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_ed25519
-          chmod 600 ~/.ssh/id_ed25519
-          ssh-keygen -y -f ~/.ssh/id_ed25519 > /dev/null
-          touch ~/.ssh/known_hosts
-          chmod 600 ~/.ssh/known_hosts
-          test -n "${EXPECTED_HOST_KEY_FINGERPRINT}"
-          HOST_KEY="$(ssh-keyscan -p "${DEPLOY_PORT}" -t ed25519 "${{ secrets.DEPLOY_HOST }}" 2>/dev/null)"
-          test -n "${HOST_KEY}"
-          SCANNED_FINGERPRINT="$(printf '%s\n' "${HOST_KEY}" | ssh-keygen -lf - | awk 'NR==1 {print $2}')"
-          [[ "${SCANNED_FINGERPRINT}" == "${EXPECTED_HOST_KEY_FINGERPRINT}" ]]
-          printf '%s\n' "${HOST_KEY}" >> ~/.ssh/known_hosts
-          ssh -p "${DEPLOY_PORT}" -o BatchMode=yes "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" "mkdir -p '${REMOTE_ROOT}'"
-
-      - name: Upload compose bundle
-        run: |
-          DEPLOY_PORT="${DEPLOY_PORT:-22}"
-          scp -P "${DEPLOY_PORT}" compose.yaml docker-compose.staging.yml .env.staging scripts/prune_backend_images.sh \
-            "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:${REMOTE_ROOT}/"
-
-      - name: Deploy exact image digest to staging
-        run: |
-          DEPLOY_PORT="${DEPLOY_PORT:-22}"
-          ssh -p "${DEPLOY_PORT}" "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" \
-            "REMOTE_ROOT='${REMOTE_ROOT}' COMPOSE_PROJECT_NAME='${COMPOSE_PROJECT_NAME}' IMAGE_REF='${{ steps.manifest.outputs.image_ref }}' GIT_SHA='${{ steps.manifest.outputs.git_sha }}' BUILT_AT='${{ steps.manifest.outputs.built_at }}' bash -s" <<'EOF'
-          set -euo pipefail
-          mkdir -p "${REMOTE_ROOT}/releases" "${REMOTE_ROOT}/diagnostics"
-          cd "${REMOTE_ROOT}"
-
-          if [ -f releases/current.env ]; then
-            cp releases/current.env releases/previous.env
-          fi
-
-          printf '%s\n' \
-            "BACKEND_IMAGE=${IMAGE_REF}" \
-            "GIT_SHA=${GIT_SHA}" \
-            "DEPLOYED_AT=${BUILT_AT}" > releases/current.env
-
-          docker pull "${IMAGE_REF}"
-          docker compose -p "${COMPOSE_PROJECT_NAME}" --env-file releases/current.env --env-file .env.staging \
-            -f compose.yaml -f docker-compose.staging.yml rm -sf postgres || true
-          docker compose -p "${COMPOSE_PROJECT_NAME}" --env-file releases/current.env --env-file .env.staging \
-            -f compose.yaml -f docker-compose.staging.yml up -d --no-deps backend
-          EOF
-
-      - name: Publish staging summary
-        run: |
-          {
-            echo "## Staging Deployment"
-            echo
-            echo "- Build run: ${{ steps.run.outputs.build_run_id }}"
-            echo "- Git SHA: ${{ steps.manifest.outputs.git_sha }}"
-            echo "- Image: \`${{ steps.manifest.outputs.image_ref }}\`"
-            echo "- URL: ${{ vars.APP_BACKEND_BASE_URL }}"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Run staging smoke checks
-        env:
-          BASE_URL: ${{ vars.APP_BACKEND_BASE_URL }}
-          SMOKE_EMAIL_SECRET: ${{ secrets.SMOKE_EMAIL }}
-          SMOKE_EMAIL_VAR: ${{ vars.SMOKE_EMAIL }}
-          SMOKE_PASSWORD_SECRET: ${{ secrets.SMOKE_PASSWORD }}
-          SMOKE_PASSWORD_VAR: ${{ vars.SMOKE_PASSWORD }}
-          SMOKE_TENANT_PATH_SECRET: ${{ secrets.SMOKE_TENANT_PATH }}
-          SMOKE_TENANT_PATH_VAR: ${{ vars.SMOKE_TENANT_PATH }}
-          SMOKE_TENANT_ID_SECRET: ${{ secrets.SMOKE_TENANT_ID }}
-          SMOKE_TENANT_ID_VAR: ${{ vars.SMOKE_TENANT_ID }}
-        run: |
-          mkdir -p diagnostics
-          HEALTH_BODY="diagnostics/staging-health.json"
-          LOGIN_BODY="diagnostics/staging-login.json"
-          PROFILE_BODY="diagnostics/staging-profile.json"
-          PROFILE_HEADERS="diagnostics/staging-profile.headers"
-          TENANT_BODY="diagnostics/staging-tenant.json"
-          TENANT_HEADERS="diagnostics/staging-tenant.headers"
-          DEFAULT_TENANT_PATH="/api/v1/tenant/current/verification-status"
-
-          print_body_preview() {
-            local file_path="$1"
-            if [[ -s "${file_path}" ]]; then
-              echo "--- ${file_path} ---" >&2
-              sed -n '1,120p' "${file_path}" >&2 || true
-              echo >&2
-            fi
           }
-
-          capture_remote_smoke_diagnostics() {
-            local access_token="$1"
-            local tenant_path="$2"
-            local tenant_id="$3"
-            local deploy_port="${DEPLOY_PORT:-22}"
-
-            ssh -p "${deploy_port}" "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" \
-              "REMOTE_ROOT='${REMOTE_ROOT}' COMPOSE_PROJECT_NAME='${COMPOSE_PROJECT_NAME}' ACCESS_TOKEN='${access_token}' TENANT_PATH='${tenant_path}' TENANT_ID='${tenant_id}' bash -s" \
-              < scripts/capture_remote_staging_smoke_diagnostics.sh || true
-          }
-
-          BASE_URL="$(printf '%s' "${BASE_URL}" | tr -d '\r')"
-          case "${BASE_URL}" in
-            http://*|https://*) ;;
-            *)
-              echo "BASE_URL must start with http:// or https://, got '${BASE_URL}'" >&2
-              exit 1
-              ;;
-          esac
-
-          SMOKE_EMAIL="${SMOKE_EMAIL_SECRET:-${SMOKE_EMAIL_VAR:-}}"
-          SMOKE_PASSWORD="${SMOKE_PASSWORD_SECRET:-${SMOKE_PASSWORD_VAR:-}}"
-          SMOKE_TENANT_PATH_RAW="${SMOKE_TENANT_PATH_SECRET:-${SMOKE_TENANT_PATH_VAR:-}}"
-          SMOKE_TENANT_ID="${SMOKE_TENANT_ID_SECRET:-${SMOKE_TENANT_ID_VAR:-}}"
-
-          for required in SMOKE_EMAIL SMOKE_PASSWORD; do
-            if [[ -z "${!required}" ]]; then
-              echo "Missing required staging smoke configuration: ${required}" >&2
-              exit 1
-            fi
-          done
-
-          SMOKE_TENANT_PATH_RAW="$(printf '%s' "${SMOKE_TENANT_PATH_RAW}" | tr -d '\r')"
-          if [[ -z "${SMOKE_TENANT_PATH_RAW}" ]]; then
-            SMOKE_TENANT_PATH="${DEFAULT_TENANT_PATH}"
-          elif [[ "${SMOKE_TENANT_PATH_RAW}" == /* ]]; then
-            SMOKE_TENANT_PATH="${SMOKE_TENANT_PATH_RAW}"
-          elif [[ "${SMOKE_TENANT_PATH_RAW}" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
-            echo "SMOKE_TENANT_PATH uses legacy slug-style value '${SMOKE_TENANT_PATH_RAW}'; falling back to ${DEFAULT_TENANT_PATH}" >&2
-            SMOKE_TENANT_PATH="${DEFAULT_TENANT_PATH}"
-          else
-            echo "SMOKE_TENANT_PATH must start with '/' or be a legacy slug value, got '${SMOKE_TENANT_PATH_RAW}'" >&2
-            exit 1
-          fi
-
-          for attempt in {1..18}; do
-            HEALTH_STATUS=$(curl -sS -o "${HEALTH_BODY}" -w "%{http_code}" \
-              "${BASE_URL}/actuator/health" || true)
-            if [[ "${HEALTH_STATUS}" == "200" ]]; then
-              break
-            fi
-            if [[ "${attempt}" == "18" ]]; then
-              echo "Staging health check did not become ready; last status=${HEALTH_STATUS}" >&2
-              print_body_preview "${HEALTH_BODY}"
-              exit 1
-            fi
-            sleep 10
-          done
-
-          LOGIN_STATUS=$(curl -sS -o "${LOGIN_BODY}" -w "%{http_code}" \
-            -H "Content-Type: application/json" \
-            -d "{\"email\":\"${SMOKE_EMAIL}\",\"password\":\"${SMOKE_PASSWORD}\"}" \
-            "${BASE_URL}/api/v1/auth/login")
-          if [[ "${LOGIN_STATUS}" != "200" ]]; then
-            echo "Staging login failed; status=${LOGIN_STATUS}" >&2
-            capture_remote_smoke_diagnostics "" "${SMOKE_TENANT_PATH}" "${SMOKE_TENANT_ID}"
-            print_body_preview "${LOGIN_BODY}"
-            exit 1
-          fi
-
-          ACCESS_TOKEN=$(python3 - <<'PY'
-          import json
-          from pathlib import Path
-          data = json.loads(Path("diagnostics/staging-login.json").read_text())
-          print(data.get("accessToken", ""))
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+              for key, value in values.items():
+                  output.write(f"{key}={value}\n")
           PY
-          )
-          if [[ -z "${ACCESS_TOKEN}" ]]; then
-            echo "Staging login response did not contain accessToken" >&2
-            print_body_preview "${LOGIN_BODY}"
-            exit 1
-          fi
 
-          PROFILE_STATUS=$(curl -sS -D "${PROFILE_HEADERS}" -o "${PROFILE_BODY}" -w "%{http_code}" \
-            -H "Authorization: Bearer ${ACCESS_TOKEN}" \
-            "${BASE_URL}/api/v1/users/me/profile")
-          if [[ "${PROFILE_STATUS}" != "200" ]]; then
-            echo "Staging profile check failed; status=${PROFILE_STATUS}" >&2
-            capture_remote_smoke_diagnostics "${ACCESS_TOKEN}" "${SMOKE_TENANT_PATH}" "${SMOKE_TENANT_ID}"
-            print_body_preview "${PROFILE_BODY}"
-            exit 1
-          fi
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.manifest.outputs.git_sha }}
 
-          TENANT_STATUS=$(curl -sS -D "${TENANT_HEADERS}" -o "${TENANT_BODY}" -w "%{http_code}" \
-            -H "Authorization: Bearer ${ACCESS_TOKEN}" \
-            "${BASE_URL}${SMOKE_TENANT_PATH}")
-          if [[ "${TENANT_STATUS}" != "200" && -n "${SMOKE_TENANT_ID}" ]]; then
-            TENANT_STATUS=$(curl -sS -D "${TENANT_HEADERS}" -o "${TENANT_BODY}" -w "%{http_code}" \
-              -H "Authorization: Bearer ${ACCESS_TOKEN}" \
-              -H "X-Tenant-ID: ${SMOKE_TENANT_ID}" \
-              "${BASE_URL}${SMOKE_TENANT_PATH}")
-          fi
-          if [[ "${TENANT_STATUS}" != "200" ]]; then
-            echo "Staging tenant check failed; status=${TENANT_STATUS}; path=${SMOKE_TENANT_PATH}" >&2
-            capture_remote_smoke_diagnostics "${ACCESS_TOKEN}" "${SMOKE_TENANT_PATH}" "${SMOKE_TENANT_ID}"
-            print_body_preview "${TENANT_BODY}"
-            exit 1
-          fi
+      - name: Configure short-lived AWS deployment credentials
+        uses: aws-actions/configure-aws-credentials@v6.3.0
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: gha-anastasis-staging-deploy
 
-      - name: Prune stale backend images on staging host
-        if: success()
+      - name: Deploy through SSM Run Command
+        id: deploy
+        run: |
+          scripts/ssm_run_command.sh deploy staging \
+            "${{ steps.manifest.outputs.image_ref }}" \
+            "${{ steps.manifest.outputs.git_sha }}"
+
+      - name: Verify public staging health
         env:
-          IMAGE_REPO: ghcr.io/${{ github.repository_owner }}/anastasia-backend
+          BASE_URL: ${{ vars.PUBLIC_BASE_URL }}
         run: |
-          ssh "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" \
-            "chmod +x '${REMOTE_ROOT}/prune_backend_images.sh' && '${REMOTE_ROOT}/prune_backend_images.sh' '${IMAGE_REPO}'"
+          test -n "${BASE_URL}"
+          curl --fail --silent --show-error \
+            "${BASE_URL}/actuator/health" \
+            --output diagnostics/staging-health.json
 
-      - name: Ensure SSH for diagnostics and rollback
-        if: always()
-        env:
-          EXPECTED_HOST_KEY_FINGERPRINT: ${{ secrets.DEPLOY_HOST_KEY_FINGERPRINT }}
-        run: |
-          DEPLOY_PORT="${DEPLOY_PORT:-22}"
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
-          printf '%s\n' "${{ secrets.DEPLOY_SSH_KEY }}" > ~/.ssh/id_ed25519
-          chmod 600 ~/.ssh/id_ed25519
-          ssh-keygen -y -f ~/.ssh/id_ed25519 > /dev/null
-          touch ~/.ssh/known_hosts
-          chmod 600 ~/.ssh/known_hosts
-          test -n "${EXPECTED_HOST_KEY_FINGERPRINT}"
-          HOST_KEY="$(ssh-keyscan -p "${DEPLOY_PORT}" -t ed25519 "${{ secrets.DEPLOY_HOST }}" 2>/dev/null)"
-          test -n "${HOST_KEY}"
-          SCANNED_FINGERPRINT="$(printf '%s\n' "${HOST_KEY}" | ssh-keygen -lf - | awk 'NR==1 {print $2}')"
-          [[ "${SCANNED_FINGERPRINT}" == "${EXPECTED_HOST_KEY_FINGERPRINT}" ]]
-          printf '%s\n' "${HOST_KEY}" >> ~/.ssh/known_hosts
-
-      - name: Capture staging disk diagnostics
-        if: always()
-        run: |
-          DEPLOY_PORT="${DEPLOY_PORT:-22}"
-          mkdir -p diagnostics
-          ssh -p "${DEPLOY_PORT}" "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" \
-            "df -h / && echo && docker system df" > diagnostics/staging-disk-usage.txt || true
-
-      - name: Disable EC2 staging postgres container
-        if: success()
-        run: |
-          DEPLOY_PORT="${DEPLOY_PORT:-22}"
-          ssh -p "${DEPLOY_PORT}" "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" \
-            "cd '${REMOTE_ROOT}' && docker compose -p '${COMPOSE_PROJECT_NAME}' --env-file releases/current.env --env-file .env.staging -f compose.yaml -f docker-compose.staging.yml rm -sf postgres || true"
-
-      - name: Capture remote diagnostics before rollback
+      - name: Capture host diagnostics through SSM
         if: failure()
-        run: |
-          DEPLOY_PORT="${DEPLOY_PORT:-22}"
-          mkdir -p diagnostics/remote
-          ssh -p "${DEPLOY_PORT}" "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" \
-            "REMOTE_ROOT='${REMOTE_ROOT}' COMPOSE_PROJECT_NAME='${COMPOSE_PROJECT_NAME}' bash -s" <<'EOF'
-          set -euo pipefail
-          cd "${REMOTE_ROOT}"
-          docker compose -p "${COMPOSE_PROJECT_NAME}" --env-file releases/current.env --env-file .env.staging \
-            -f compose.yaml -f docker-compose.staging.yml ps > diagnostics/compose-ps.txt || true
-          docker compose -p "${COMPOSE_PROJECT_NAME}" --env-file releases/current.env --env-file .env.staging \
-            -f compose.yaml -f docker-compose.staging.yml logs --tail=200 backend > diagnostics/backend.log || true
-          curl -sS http://localhost:8081/actuator/health > diagnostics/health.json || true
-          EOF
-          scp -P "${DEPLOY_PORT}" -r "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}:${REMOTE_ROOT}/diagnostics/." diagnostics/remote/ || true
+        run: scripts/ssm_run_command.sh diagnostics staging || true
 
-      - name: Roll back staging to previous release
-        if: failure()
-        run: |
-          DEPLOY_PORT="${DEPLOY_PORT:-22}"
-          ssh -p "${DEPLOY_PORT}" "${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }}" \
-            "REMOTE_ROOT='${REMOTE_ROOT}' COMPOSE_PROJECT_NAME='${COMPOSE_PROJECT_NAME}' bash -s" <<'EOF'
-          set -euo pipefail
-          cd "${REMOTE_ROOT}"
-          test -f releases/previous.env
-          cp releases/previous.env releases/current.env
-          docker compose -p "${COMPOSE_PROJECT_NAME}" --env-file releases/current.env --env-file .env.staging \
-            -f compose.yaml -f docker-compose.staging.yml rm -sf postgres || true
-          docker compose -p "${COMPOSE_PROJECT_NAME}" --env-file releases/current.env --env-file .env.staging \
-            -f compose.yaml -f docker-compose.staging.yml up -d --no-deps backend
-          EOF
-
-      - name: Upload staging diagnostics
+      - name: Upload deployment diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -413,9 +133,15 @@ jobs:
           path: diagnostics
           if-no-files-found: ignore
 
-      - name: Upload staging release metadata
-        if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          name: staging-release
-          path: staging-release.json
+      - name: Publish deployment summary
+        if: always()
+        run: |
+          {
+            echo "## Staging deployment"
+            echo
+            echo "- Build run: ${{ steps.run.outputs.build_run_id }}"
+            echo "- Git SHA: ${{ steps.manifest.outputs.git_sha }}"
+            echo "- Image: \`${{ steps.manifest.outputs.image_ref }}\`"
+            echo "- Instance: \`${{ steps.deploy.outputs.instance_id }}\`"
+            echo "- SSM command: \`${{ steps.deploy.outputs.command_id }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,5 +1,7 @@
 package com.anastasia.Anastasia_BackEnd.core.notification.channel;
 
+import com.anastasia.Anastasia_BackEnd.common.email.EmailDeliveryService;
+import com.anastasia.Anastasia_BackEnd.common.email.OutboundEmail;
 import com.anastasia.Anastasia_BackEnd.core.notification.domain.NotificationChannelType;
 import com.anastasia.Anastasia_BackEnd.core.notification.domain.NotificationDeliveryStatus;
 import com.anastasia.Anastasia_BackEnd.core.notification.domain.NotificationEntity;
@@ -16,13 +18,9 @@ import com.anastasia.Anastasia_BackEnd.core.notification.template.EmailCategory;
 import com.anastasia.Anastasia_BackEnd.core.notification.template.EmailTemplateName;
 import com.anastasia.Anastasia_BackEnd.core.notification.template.TemplateService;
 import com.anastasia.Anastasia_BackEnd.modules.registration.repository.TenantRepository;
-import jakarta.mail.internet.InternetAddress;
-import jakarta.mail.internet.MimeMessage;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import org.springframework.util.CollectionUtils;
@@ -34,10 +32,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
-import static java.nio.charset.StandardCharsets.UTF_8;
-
 /**
- * Enterprise-level email notification service built on top of Spring Mail + Thymeleaf.
+ * Notification service that renders templates and sends through the SES API.
  * Backward compatible with existing EmailService, but includes persistence metadata.
  */
 @Service
@@ -46,7 +42,7 @@ public class EmailNotificationService {
     private static final Logger log = LoggerFactory.getLogger(EmailNotificationService.class);
     private static final String DEFAULT_SENDER_NAME = "Anastasis";
 
-    private final JavaMailSender mailSender;
+    private final EmailDeliveryService emailDeliveryService;
     private final TemplateService templateService;
     private final NotificationRepository notificationRepository;
     private final NotificationPreferenceRepository notificationPreferenceRepository;
@@ -57,7 +53,7 @@ public class EmailNotificationService {
     private final boolean emailSendingEnabled;
     private final String defaultSenderEmail;
 
-    public EmailNotificationService(JavaMailSender mailSender,
+    public EmailNotificationService(EmailDeliveryService emailDeliveryService,
                                     TemplateService templateService,
                                     NotificationRepository notificationRepository,
                                     NotificationPreferenceRepository notificationPreferenceRepository,
@@ -66,8 +62,8 @@ public class EmailNotificationService {
                                     TenantEmailPolicyService tenantEmailPolicyService,
                                     TenantRepository tenantRepository,
                                     @Value("${notification.email.enabled:${email.sending.enabled:true}}") boolean emailSendingEnabled,
-                                    @Value("${spring.mail.from:noreply@anastasisapp.com}") String defaultSenderEmail) {
-        this.mailSender = mailSender;
+                                    @Value("${app.email.from-address:noreply@anastasisapp.com}") String defaultSenderEmail) {
+        this.emailDeliveryService = emailDeliveryService;
         this.templateService = templateService;
         this.notificationRepository = notificationRepository;
         this.notificationPreferenceRepository = notificationPreferenceRepository;
@@ -219,14 +215,7 @@ public class EmailNotificationService {
         }
 
         try {
-            MimeMessage mimeMessage = mailSender.createMimeMessage();
-            MimeMessageHelper helper = new MimeMessageHelper(mimeMessage, true, UTF_8.name());
-            helper.setTo(to);
-            helper.setFrom(new InternetAddress(defaultSenderEmail.trim(), DEFAULT_SENDER_NAME, UTF_8.name()));
-            helper.setSubject(subject);
-            helper.setText(resolveTextBody(text, html), html);
-
-            mailSender.send(mimeMessage);
+            emailDeliveryService.send(buildOutboundEmail(to, subject, html, text));
             log.info("Email sent to {} template={} category={} correlationId={}",
                     to,
                     metadata != null ? metadata.templateKey() : "legacy",
@@ -295,14 +284,7 @@ public class EmailNotificationService {
         }
 
         try {
-            MimeMessage mimeMessage = mailSender.createMimeMessage();
-            MimeMessageHelper helper = new MimeMessageHelper(mimeMessage, true, UTF_8.name());
-            helper.setTo(to);
-            helper.setFrom(new InternetAddress(defaultSenderEmail.trim(), DEFAULT_SENDER_NAME, UTF_8.name()));
-            helper.setSubject(subject);
-            helper.setText(resolveTextBody(text, html), html);
-
-            mailSender.send(mimeMessage);
+            emailDeliveryService.send(buildOutboundEmail(to, subject, html, text));
             log.info("Email sent to {} template={} category={} correlationId={}",
                     to,
                     metadata != null ? metadata.templateKey() : "legacy",
@@ -346,6 +328,17 @@ public class EmailNotificationService {
                 .replaceAll("&amp;", "&")
                 .replaceAll("\\s+", " ")
                 .trim();
+    }
+
+    private OutboundEmail buildOutboundEmail(String to, String subject, String html, String text) {
+        return OutboundEmail.builder()
+                .fromName(DEFAULT_SENDER_NAME)
+                .fromAddress(defaultSenderEmail.trim())
+                .to(to)
+                .subject(subject)
+                .textBody(resolveTextBody(text, html))
+                .htmlBody(html)
+                .build();
     }
 
     private String renderTextFallback(Map<String, Object> variables, String html) {

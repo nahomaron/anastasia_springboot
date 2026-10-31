@@ -49,7 +49,7 @@ class AuxiliaryServicesIT extends ServiceIntegrationTestBase {
         assertThat(presigned.getUploadId()).isNotNull();
         assertThat(presigned.getObjectKey()).contains("/image-assets/user/");
         assertThat(presigned.getUploadUrl()).contains("mock-presigned-url");
-        assertThat(presigned.getObjectUrl()).contains("mock-bucket");
+        assertThat(presigned.getObjectUrl()).isNull();
 
         imageAssetService.saveImageAsset(
                 "USER",
@@ -61,7 +61,8 @@ class AuxiliaryServicesIT extends ServiceIntegrationTestBase {
         );
 
         ImageAssetDTO fetched = imageAssetService.getImageAsset("USER", user.getUuid().toString());
-        assertThat(fetched.getImageUrl()).isEqualTo(presigned.getObjectUrl());
+        assertThat(fetched.getImageUrl()).contains("mock-authorized-download");
+        assertThat(fetched.getImageUrl()).contains("expires=300");
         assertThat(fetched.getImageSize()).isEqualTo("15KB");
     }
 }

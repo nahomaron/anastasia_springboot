@@ -66,4 +66,19 @@ public interface GroupRepository extends JpaRepository<GroupEntity, Long> {
                                                  @Param("groupId") Long groupId,
                                                  @Param("userId") UUID userId);
 
+    @Query(value = """
+        select count(*) > 0
+        from group_users viewer_membership
+        join group_users owner_membership
+          on owner_membership.group_id = viewer_membership.group_id
+        join groups g
+          on g.group_id = viewer_membership.group_id
+        where g.tenant_id = :tenantId
+          and viewer_membership.user_id = :viewerId
+          and owner_membership.user_id = :ownerId
+    """, nativeQuery = true)
+    boolean usersShareGroup(@Param("tenantId") UUID tenantId,
+                            @Param("viewerId") UUID viewerId,
+                            @Param("ownerId") UUID ownerId);
+
 }

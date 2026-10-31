@@ -36,11 +36,14 @@ public class EmailStartupValidation {
         }
 
         List<String> missing = new ArrayList<>();
-        requireProperty("spring.mail.host", "MAIL_HOST", missing);
-        requireProperty("spring.mail.username", "MAIL_USERNAME", missing);
-        requireProperty("spring.mail.password", "MAIL_PASSWORD", missing);
-        requireProperty("spring.mail.from", "MAIL_FROM", missing);
+        requireProperty("app.email.from-address", "APP_EMAIL_FROM_ADDRESS", missing);
+        requireProperty("aws.region", "AWS_REGION", missing);
         requireProperty("app.public.frontend-base-url", "APP_FRONTEND_BASE_URL", missing);
+
+        if (isNonProductionProfile()
+                && environment.getProperty("notification.email.recipient-allowlist", "").isBlank()) {
+            missing.add("notification.email.recipient-allowlist (env: NOTIFICATION_EMAIL_RECIPIENT_ALLOWLIST)");
+        }
 
         if (!missing.isEmpty()) {
             String activeProfiles = Arrays.toString(environment.getActiveProfiles());
@@ -64,5 +67,11 @@ public class EmailStartupValidation {
         return Arrays.stream(environment.getActiveProfiles())
                 .map(profile -> profile.toLowerCase(Locale.ROOT))
                 .anyMatch(profile -> "test".equals(profile) || "api-tests".equals(profile));
+    }
+
+    private boolean isNonProductionProfile() {
+        return Arrays.stream(environment.getActiveProfiles())
+                .map(profile -> profile.toLowerCase(Locale.ROOT))
+                .anyMatch(profile -> "dev".equals(profile) || "staging".equals(profile));
     }
 }

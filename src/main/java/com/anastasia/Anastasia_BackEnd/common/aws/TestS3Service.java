@@ -16,7 +16,12 @@ public class TestS3Service implements S3Service {
         String resolvedObjectKey = objectKey == null || objectKey.isBlank()
                 ? "test-imageAssets/" + UUID.randomUUID()
                 : objectKey;
-        return new PresignedUrlResponse(null, resolvedObjectKey, buildObjectUrl(resolvedObjectKey), "http://localhost/mock-presigned-url", contentType);
+        return new PresignedUrlResponse(null, resolvedObjectKey, null, "http://localhost/mock-presigned-url", contentType);
+    }
+
+    @Override
+    public String generatePresignedDownloadUrl(String objectKey) {
+        return "http://localhost/mock-authorized-download/" + objectKey + "?expires=300";
     }
 
     @Override
@@ -24,11 +29,6 @@ public class TestS3Service implements S3Service {
         String resolvedObjectKey = objectKey == null || objectKey.isBlank()
                 ? "test-imageAssets/" + UUID.randomUUID()
                 : objectKey;
-        return new StoredObjectMetadata(resolvedObjectKey, buildObjectUrl(resolvedObjectKey), "image/png", 1024L);
-    }
-
-    @Override
-    public String buildObjectUrl(String objectKey) {
-        return "http://localhost/mock-bucket/" + objectKey;
+        return new StoredObjectMetadata(resolvedObjectKey, "image/png", 1024L);
     }
 }

@@ -7,9 +7,11 @@ import org.springframework.stereotype.Service;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
 import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
+import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 import software.amazon.awssdk.services.s3.presigner.model.PresignedPutObjectRequest;
+import software.amazon.awssdk.services.s3.presigner.model.GetObjectPresignRequest;
 import software.amazon.awssdk.services.s3.presigner.model.PutObjectPresignRequest;
 
 import java.time.Duration;
@@ -25,11 +27,8 @@ public class AwsS3Service implements S3Service {
     @Value("${aws.s3.prefix:}")
     private String bucketPrefix;
 
-    @Value("${aws.region:us-east-1}")
-    private String region;
-
-    @Value("${aws.s3.endpoint:}")
-    private String s3Endpoint;
+    @Value("${aws.s3.download-url-ttl:PT5M}")
+    private Duration downloadUrlTtl;
 
     private final S3Presigner presigner;
     private final S3Client s3Client;
@@ -50,7 +49,21 @@ public class AwsS3Service implements S3Service {
 
         PresignedPutObjectRequest presignedRequest = presigner.presignPutObject(presignRequest);
 
-        return new PresignedUrlResponse(null, objectKey, buildObjectUrl(objectKey), presignedRequest.url().toString(), contentType);
+        return new PresignedUrlResponse(null, objectKey, null, presignedRequest.url().toString(), contentType);
+    }
+
+    @Override
+    public String generatePresignedDownloadUrl(String objectKey) {
+        GetObjectRequest objectRequest = GetObjectRequest.builder()
+                .bucket(bucketName)
+                .key(prefixedKey(objectKey))
+                .responseContentDisposition("inline")
+                .build();
+        GetObjectPresignRequest presignRequest = GetObjectPresignRequest.builder()
+                .signatureDuration(downloadUrlTtl)
+                .getObjectRequest(objectRequest)
+                .build();
+        return presigner.presignGetObject(presignRequest).url().toString();
     }
 
     @Override
@@ -61,20 +74,9 @@ public class AwsS3Service implements S3Service {
                 .build());
         return new StoredObjectMetadata(
                 objectKey,
-                buildObjectUrl(objectKey),
                 response.contentType(),
                 response.contentLength()
         );
-    }
-
-    @Override
-    public String buildObjectUrl(String objectKey) {
-        String storageKey = prefixedKey(objectKey);
-        if (s3Endpoint != null && !s3Endpoint.isBlank()) {
-            String base = s3Endpoint.endsWith("/") ? s3Endpoint.substring(0, s3Endpoint.length() - 1) : s3Endpoint;
-            return base + "/" + bucketName + "/" + storageKey;
-        }
-        return "https://" + bucketName + ".s3." + region + ".amazonaws.com/" + storageKey;
     }
 
     private String prefixedKey(String objectKey) {

@@ -11,29 +11,27 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class EmailStartupValidationTest {
 
     @Test
-    void failsFastWhenEmailIsEnabledButMailConfigIsMissing() {
+    void failsFastWhenEmailIsEnabledButSesConfigIsMissing() {
         MockEnvironment environment = new MockEnvironment()
                 .withProperty("notification.email.enabled", "true")
-                .withProperty("spring.mail.host", "email-smtp.us-east-2.amazonaws.com")
                 .withProperty("app.public.frontend-base-url", "https://app.anastasia.com");
         environment.setActiveProfiles("dev");
 
         EmailStartupValidation validation = new EmailStartupValidation(environment, true);
 
         IllegalStateException exception = assertThrows(IllegalStateException.class, () -> validation.validate());
-        assertTrue(exception.getMessage().contains("spring.mail.username"));
-        assertTrue(exception.getMessage().contains("spring.mail.password"));
-        assertTrue(exception.getMessage().contains("spring.mail.from"));
+        assertTrue(exception.getMessage().contains("app.email.from-address"));
+        assertTrue(exception.getMessage().contains("aws.region"));
+        assertTrue(exception.getMessage().contains("notification.email.recipient-allowlist"));
     }
 
     @Test
-    void allowsStartupWhenRequiredMailConfigIsPresent() {
+    void allowsStartupWhenRequiredSesConfigIsPresent() {
         MockEnvironment environment = new MockEnvironment()
                 .withProperty("notification.email.enabled", "true")
-                .withProperty("spring.mail.host", "email-smtp.us-east-2.amazonaws.com")
-                .withProperty("spring.mail.username", "smtp-user")
-                .withProperty("spring.mail.password", "smtp-pass")
-                .withProperty("spring.mail.from", "noreply@anastasisapp.com")
+                .withProperty("notification.email.recipient-allowlist", "owner@example.com")
+                .withProperty("app.email.from-address", "noreply@dev.anastasisapp.com")
+                .withProperty("aws.region", "us-east-2")
                 .withProperty("app.public.frontend-base-url", "https://app.anastasia.com");
         environment.setActiveProfiles("dev");
 

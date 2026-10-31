@@ -25,9 +25,8 @@ class OnboardingBillingReadinessServiceTest {
                 .withProperty("app.auth.refresh-cookie.same-site", "None")
                 .withProperty("app.onboarding.access-cookie.secure", "true")
                 .withProperty("app.onboarding.access-cookie.same-site", "None")
-                .withProperty("spring.mail.from", "noreply@anastasisapp.com")
-                .withProperty("spring.mail.username", "smtp-user")
-                .withProperty("spring.mail.password", "smtp-pass")
+                .withProperty("app.email.from-address", "noreply@staging.anastasisapp.com")
+                .withProperty("aws.region", "us-east-2")
                 .withProperty("aws.s3.bucket", "staging-assets")
                 .withProperty("notification.email.enabled", "true")
                 .withProperty("stripe.secret-key", "sk_test_123")
@@ -66,7 +65,6 @@ class OnboardingBillingReadinessServiceTest {
                 .contains("app.auth.refresh-cookie.secure should be true outside local development")
                 .contains("app.auth.refresh-cookie.same-site should be None for cross-site staging login")
                 .contains("app.onboarding.access-cookie.secure should be true outside local development")
-                .contains("app.onboarding.access-cookie.same-site should be None for cross-site onboarding over HTTPS")
-                .contains("notification.email.enabled should remain true for onboarding email flows");
+                .contains("app.onboarding.access-cookie.same-site should be None for cross-site onboarding over HTTPS");
     }
 }

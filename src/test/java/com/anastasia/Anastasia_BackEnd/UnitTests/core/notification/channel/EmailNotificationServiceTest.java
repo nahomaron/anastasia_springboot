@@ -1,6 +1,8 @@
 package com.anastasia.Anastasia_BackEnd.UnitTests.core.notification.channel;
 
 import com.anastasia.Anastasia_BackEnd.UnitTests.support.LenientMockitoTest;
+import com.anastasia.Anastasia_BackEnd.common.email.EmailDeliveryService;
+import com.anastasia.Anastasia_BackEnd.common.email.OutboundEmail;
 import com.anastasia.Anastasia_BackEnd.core.notification.channel.EmailNotificationService;
 import com.anastasia.Anastasia_BackEnd.core.notification.domain.NotificationChannelType;
 import com.anastasia.Anastasia_BackEnd.core.notification.domain.NotificationEvent;
@@ -14,17 +16,12 @@ import com.anastasia.Anastasia_BackEnd.core.notification.service.TenantEmailPoli
 import com.anastasia.Anastasia_BackEnd.core.notification.template.EmailCategory;
 import com.anastasia.Anastasia_BackEnd.core.notification.template.TemplateService;
 import com.anastasia.Anastasia_BackEnd.modules.registration.repository.TenantRepository;
-import jakarta.mail.Address;
-import jakarta.mail.Session;
-import jakarta.mail.internet.MimeMessage;
 import com.anastasia.Anastasia_BackEnd.modules.users.model.UserEntity;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
-import org.springframework.mail.javamail.JavaMailSender;
 
-import java.util.Properties;
 import java.util.EnumSet;
 import java.util.Map;
 import java.util.Optional;
@@ -42,7 +39,7 @@ import static org.mockito.Mockito.when;
 class EmailNotificationServiceTest {
 
     @Mock
-    private JavaMailSender mailSender;
+    private EmailDeliveryService emailDeliveryService;
 
     @Mock
     private TemplateService templateService;
@@ -70,7 +67,7 @@ class EmailNotificationServiceTest {
     @BeforeEach
     void setUp() {
         emailNotificationService = new EmailNotificationService(
-                mailSender,
+                emailDeliveryService,
                 templateService,
                 notificationRepository,
                 notificationPreferenceRepository,
@@ -84,10 +81,7 @@ class EmailNotificationServiceTest {
     }
 
     @Test
-    void sendsBrandedFromHeaderForOutgoingEmail() throws Exception {
-        MimeMessage mimeMessage = new MimeMessage(Session.getInstance(new Properties()));
-
-        when(mailSender.createMimeMessage()).thenReturn(mimeMessage);
+    void sendsBrandedFromHeaderForOutgoingEmail() {
         when(emailSuppressionService.isSuppressed("user@example.com")).thenReturn(false);
         when(tenantEmailPolicyService.evaluate(null, EmailCategory.ADMIN_ALERT, NotificationType.NOTIFICATION))
                 .thenReturn(new TenantEmailPolicyService.EmailPolicyDecision(true, null, null, null));
@@ -106,12 +100,11 @@ class EmailNotificationServiceTest {
                 )
         );
 
-        ArgumentCaptor<MimeMessage> messageCaptor = ArgumentCaptor.forClass(MimeMessage.class);
-        verify(mailSender).send(messageCaptor.capture());
+        ArgumentCaptor<OutboundEmail> messageCaptor = ArgumentCaptor.forClass(OutboundEmail.class);
+        verify(emailDeliveryService).send(messageCaptor.capture());
 
-        Address[] from = messageCaptor.getValue().getFrom();
-        assertThat(from).hasSize(1);
-        assertThat(from[0].toString()).isEqualTo("Anastasis <noreply@example.com>");
+        assertThat(messageCaptor.getValue().fromName()).isEqualTo("Anastasis");
+        assertThat(messageCaptor.getValue().fromAddress()).isEqualTo("noreply@example.com");
     }
 
     @Test
@@ -120,7 +113,7 @@ class EmailNotificationServiceTest {
 
         emailNotificationService.sendEmail("blocked@example.com", "Subject", "html", "text", null);
 
-        verify(mailSender, never()).send(any(jakarta.mail.internet.MimeMessage.class));
+        verify(emailDeliveryService, never()).send(any());
         verify(notificationRepository, never()).save(any());
     }
 
@@ -159,7 +152,7 @@ class EmailNotificationServiceTest {
                 com.anastasia.Anastasia_BackEnd.core.notification.template.EmailTemplateName.NOTIFICATION
         );
 
-        verify(mailSender, never()).send(any(jakarta.mail.internet.MimeMessage.class));
+        verify(emailDeliveryService, never()).send(any());
         verify(notificationRepository, never()).save(any());
     }
 
@@ -199,7 +192,7 @@ class EmailNotificationServiceTest {
                 com.anastasia.Anastasia_BackEnd.core.notification.template.EmailTemplateName.NOTIFICATION
         );
 
-        verify(mailSender, never()).send(any(jakarta.mail.internet.MimeMessage.class));
+        verify(emailDeliveryService, never()).send(any());
         verify(notificationRepository, never()).save(any());
     }
 
@@ -229,7 +222,7 @@ class EmailNotificationServiceTest {
                 )
         );
 
-        verify(mailSender, never()).send(any(jakarta.mail.internet.MimeMessage.class));
+        verify(emailDeliveryService, never()).send(any());
         verify(notificationRepository).save(any());
     }
 }

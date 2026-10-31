@@ -27,7 +27,7 @@ services:
       # Keep the app on an internal HTTP port; terminate public HTTPS on 443 upstream.
       SERVER_PORT: 8080
     ports:
-      - "${BACKEND_HOST_PORT:-8081}:8080"
+      - "127.0.0.1:${BACKEND_HOST_PORT:-8081}:8080"
     restart: unless-stopped
     pull_policy: always
     logging:

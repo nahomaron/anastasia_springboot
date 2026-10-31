@@ -40,22 +40,6 @@ spring:
             scope:
               - profile
               - email
-  mail:
-    host: ${MAIL_HOST:email-smtp.us-east-2.amazonaws.com}
-    port: ${MAIL_PORT:587}
-    username: ${MAIL_USERNAME:}
-    password: ${MAIL_PASSWORD:}
-    protocol: ${MAIL_PROTOCOL:smtp}
-    from: ${MAIL_FROM:noreply@anastasisapp.com}
-    properties:
-      mail:
-        smtp:
-          auth: ${MAIL_SMTP_AUTH:true}
-          starttls:
-            enable: ${MAIL_STARTTLS_ENABLE:${MAIL_SMTP_STARTTLS_ENABLE:true}}
-            required: ${MAIL_STARTTLS_REQUIRED:true}
-          timeout: ${MAIL_SMTP_TIMEOUT:3000}
-
 springdoc:
   api-docs:
     enabled: false
@@ -79,7 +63,7 @@ management:
 aws:
   accessKeyId: ${AWS_ACCESS_KEY_ID:}
   secretKey: ${AWS_SECRET_ACCESS_KEY:}
-  region: ${AWS_REGION:us-east-1}
+  region: ${AWS_REGION:us-east-2}
   s3:
     bucket: ${AWS_S3_BUCKET:}
     endpoint: ${AWS_S3_ENDPOINT:}
@@ -116,6 +100,7 @@ twilio:
 notification:
   email:
     enabled: ${NOTIFICATION_EMAIL_ENABLED:true}
+    recipient-allowlist: ${NOTIFICATION_EMAIL_RECIPIENT_ALLOWLIST:}
   sms:
     enabled: ${NOTIFICATION_SMS_ENABLED:false}
   whatsapp:
@@ -123,6 +108,9 @@ notification:
 
 app:
   env: prod
+  email:
+    from-name: ${APP_EMAIL_FROM_NAME:Anastasis}
+    from-address: ${APP_EMAIL_FROM_ADDRESS:noreply@anastasisapp.com}
   public:
     frontend-base-url: ${APP_FRONTEND_BASE_URL:}
     backend-base-url: ${APP_BACKEND_BASE_URL:}

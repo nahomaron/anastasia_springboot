@@ -1,12 +1,11 @@
 package com.anastasia.Anastasia_BackEnd.modules.publiccontact.service;
 
+import com.anastasia.Anastasia_BackEnd.common.email.EmailAttachment;
+import com.anastasia.Anastasia_BackEnd.common.email.EmailDeliveryService;
+import com.anastasia.Anastasia_BackEnd.common.email.OutboundEmail;
 import com.anastasia.Anastasia_BackEnd.modules.publiccontact.dto.PublicContactRequest;
-import jakarta.mail.internet.InternetAddress;
-import jakarta.mail.internet.MimeMessage;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
@@ -17,7 +16,6 @@ import java.util.Map;
 import java.util.Locale;
 import java.util.Set;
 
-import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.springframework.http.HttpStatus.BAD_REQUEST;
 import static org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE;
 
@@ -38,18 +36,18 @@ public class PublicContactService {
             "jpeg", Set.of("image/jpeg")
     );
 
-    private final JavaMailSender mailSender;
+    private final EmailDeliveryService emailDeliveryService;
     private final TurnstileVerificationService turnstileVerificationService;
     private final String fromEmail;
     private final String recipientEmail;
 
     public PublicContactService(
-            JavaMailSender mailSender,
+            EmailDeliveryService emailDeliveryService,
             TurnstileVerificationService turnstileVerificationService,
-            @Value("${spring.mail.from:noreply@anastasisapp.com}") String fromEmail,
-            @Value("${app.public.contact.recipient-email:support@anastasia.app}") String recipientEmail
+            @Value("${app.email.from-address:noreply@anastasisapp.com}") String fromEmail,
+            @Value("${app.public.contact.recipient-email:support@anastasisapp.com}") String recipientEmail
     ) {
-        this.mailSender = mailSender;
+        this.emailDeliveryService = emailDeliveryService;
         this.turnstileVerificationService = turnstileVerificationService;
         this.fromEmail = fromEmail;
         this.recipientEmail = recipientEmail == null ? "" : recipientEmail.trim();
@@ -73,25 +71,23 @@ public class PublicContactService {
 
     private void sendEmail(PublicContactRequest request) {
         try {
-            MimeMessage mimeMessage = mailSender.createMimeMessage();
-            MimeMessageHelper helper = new MimeMessageHelper(
-                    mimeMessage,
-                    request.getDocument() != null && !request.getDocument().isEmpty(),
-                    UTF_8.name()
-            );
-
-            helper.setTo(recipientEmail);
-            helper.setReplyTo(request.getEmail().trim());
-            helper.setFrom(new InternetAddress(fromEmail.trim(), "Anastasis", UTF_8.name()));
-            helper.setSubject(buildSubject(request));
-            helper.setText(buildTextBody(request), buildHtmlBody(request));
-
+            OutboundEmail.OutboundEmailBuilder email = OutboundEmail.builder()
+                    .fromName("Anastasis")
+                    .fromAddress(fromEmail.trim())
+                    .to(recipientEmail)
+                    .replyTo(request.getEmail().trim())
+                    .subject(buildSubject(request))
+                    .textBody(buildTextBody(request))
+                    .htmlBody(buildHtmlBody(request));
             MultipartFile document = request.getDocument();
             if (document != null && !document.isEmpty()) {
-                helper.addAttachment(safeFileName(document), document);
+                email.attachments(java.util.List.of(new EmailAttachment(
+                        safeFileName(document),
+                        normalizedContentType(document),
+                        document.getBytes()
+                )));
             }
-
-            mailSender.send(mimeMessage);
+            emailDeliveryService.send(email.build());
             log.info("Public contact request submitted for church={} email={}",
                     request.getChurchName(), request.getEmail());
         } catch (Exception ex) {

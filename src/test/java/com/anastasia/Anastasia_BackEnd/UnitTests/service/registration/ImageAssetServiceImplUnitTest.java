@@ -64,7 +64,6 @@ class ImageAssetServiceImplUnitTest {
         });
         when(s3Service.generatePresignedUploadUrl(anyString(), eq("image/png")))
                 .thenThrow(new RuntimeException("Localstack unavailable"));
-        when(s3Service.buildObjectUrl(anyString())).thenAnswer(invocation -> "http://localhost/mock-bucket/" + invocation.getArgument(0));
         ReflectionTestUtils.setField(imageAssetService, "s3Endpoint", "http://localhost:4566");
 
         PresignedUrlResponse response = imageAssetService.requestPresignedUrl(
@@ -78,7 +77,7 @@ class ImageAssetServiceImplUnitTest {
         );
 
         assertThat(response.getUploadUrl()).isEqualTo("http://localhost/mock-presigned-url");
-        assertThat(response.getObjectUrl()).contains("mock-bucket");
+        assertThat(response.getObjectUrl()).isNull();
         SecurityContextHolder.clearContext();
         TenantContext.clear();
     }
@@ -130,8 +129,6 @@ class ImageAssetServiceImplUnitTest {
         });
         when(s3Service.generatePresignedUploadUrl(anyString(), eq("image/png")))
                 .thenReturn(new PresignedUrlResponse(null, "placeholder", "http://localhost/object", "http://localhost/upload", "image/png"));
-        when(s3Service.buildObjectUrl(anyString())).thenAnswer(invocation -> "http://localhost/mock-bucket/" + invocation.getArgument(0));
-
         PresignedUrlResponse response = imageAssetService.requestPresignedUrl(
                 "MEMBER",
                 memberId.toString(),

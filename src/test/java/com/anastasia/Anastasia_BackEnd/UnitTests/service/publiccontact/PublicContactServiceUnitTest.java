@@ -1,20 +1,18 @@
 package com.anastasia.Anastasia_BackEnd.UnitTests.service.publiccontact;
 
 import com.anastasia.Anastasia_BackEnd.UnitTests.support.LenientMockitoTest;
+import com.anastasia.Anastasia_BackEnd.common.email.EmailDeliveryService;
+import com.anastasia.Anastasia_BackEnd.common.email.OutboundEmail;
 import com.anastasia.Anastasia_BackEnd.modules.publiccontact.dto.PublicContactRequest;
 import com.anastasia.Anastasia_BackEnd.modules.publiccontact.service.PublicContactService;
 import com.anastasia.Anastasia_BackEnd.modules.publiccontact.service.TurnstileVerificationService;
-import jakarta.mail.Session;
-import jakarta.mail.internet.MimeMessage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mock;
 import org.springframework.mock.web.MockMultipartFile;
-import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.nio.charset.StandardCharsets;
-import java.util.Properties;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -28,7 +26,7 @@ import static org.springframework.http.HttpStatus.BAD_REQUEST;
 class PublicContactServiceUnitTest {
 
     @Mock
-    private JavaMailSender mailSender;
+    private EmailDeliveryService emailDeliveryService;
 
     @Mock
     private TurnstileVerificationService turnstileVerificationService;
@@ -38,7 +36,7 @@ class PublicContactServiceUnitTest {
     @BeforeEach
     void setUp() {
         publicContactService = new PublicContactService(
-                mailSender,
+                emailDeliveryService,
                 turnstileVerificationService,
                 "noreply@example.com",
                 "support@example.com"
@@ -47,9 +45,6 @@ class PublicContactServiceUnitTest {
 
     @Test
     void submit_acceptsPdfAttachmentAndSendsMail() {
-        MimeMessage mimeMessage = new MimeMessage(Session.getInstance(new Properties()));
-        when(mailSender.createMimeMessage()).thenReturn(mimeMessage);
-
         PublicContactRequest request = validRequest();
         request.setDocument(new MockMultipartFile(
                 "document",
@@ -61,7 +56,7 @@ class PublicContactServiceUnitTest {
         publicContactService.submit(request, "198.51.100.10");
 
         verify(turnstileVerificationService).verify("turnstile-token", "198.51.100.10");
-        verify(mailSender).send(any(MimeMessage.class));
+        verify(emailDeliveryService).send(any(OutboundEmail.class));
     }
 
     @Test
@@ -75,7 +70,7 @@ class PublicContactServiceUnitTest {
         ));
 
         assertBadRequest(request, "Attachment type is not supported.");
-        verify(mailSender, never()).send(any(MimeMessage.class));
+        verify(emailDeliveryService, never()).send(any());
     }
 
     @Test
@@ -89,7 +84,7 @@ class PublicContactServiceUnitTest {
         ));
 
         assertBadRequest(request, "Attachment content type does not match the file extension.");
-        verify(mailSender, never()).send(any(MimeMessage.class));
+        verify(emailDeliveryService, never()).send(any());
     }
 
     @Test
@@ -103,7 +98,7 @@ class PublicContactServiceUnitTest {
         ));
 
         assertBadRequest(request, "Attachment exceeds the 10 MB upload limit.");
-        verify(mailSender, never()).send(any(MimeMessage.class));
+        verify(emailDeliveryService, never()).send(any());
     }
 
     private PublicContactRequest validRequest() {
