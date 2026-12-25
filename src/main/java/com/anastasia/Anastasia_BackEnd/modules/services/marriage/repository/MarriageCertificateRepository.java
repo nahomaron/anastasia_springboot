@@ -11,5 +11,6 @@ import java.util.UUID;
 public interface MarriageCertificateRepository extends JpaRepository<MarriageCertificateEntity, UUID> {
     boolean existsByCertificateNumber(String certificateNumber);
     Optional<MarriageCertificateEntity> findFirstByMarriageCaseIdOrderByIssuedDateDesc(UUID marriageCaseId);
-    List<MarriageCertificateEntity> findByStatusOrderByIssuedDateDesc(MarriageCertificateStatus status);
+    List<MarriageCertificateEntity> findByMarriageCase_TenantIdAndStatusOrderByIssuedDateDesc(
+            UUID tenantId, MarriageCertificateStatus status);
 }
