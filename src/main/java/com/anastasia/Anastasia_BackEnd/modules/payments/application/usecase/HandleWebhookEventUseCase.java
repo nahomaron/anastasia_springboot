@@ -90,8 +90,13 @@ public class HandleWebhookEventUseCase {
 
         enforceStripeProvider(pi, providerRef);
         pi.recordProviderEvent(providerEventId, providerEventType, occurredAt);
+        boolean alreadyCaptured = pi.getCapturedAt() != null;
         pi.markCaptured(providerRef, gross, fees, net, currency, occurredAt);
         paymentRepo.save(pi);
+        if (alreadyCaptured) {
+            log.info("Payment {} was already captured; ignoring repeated provider event {}", paymentId, providerEventId);
+            return;
+        }
 
         Map<String, Object> payload = new HashMap<>();
         payload.put("paymentId", pi.getId().toString());
