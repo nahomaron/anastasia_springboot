@@ -71,6 +71,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.UUID;
 
 @Service
 @RequiredArgsConstructor
@@ -79,7 +80,6 @@ public class TenantDemoWorkspaceSeederService {
 
     private static final String DEMO_SOURCE = "DEMO_SEED";
     private static final String DEFAULT_TIMEZONE = "UTC";
-    private static final String DEMO_PASSWORD = "{demo-seed}";
     private static final String DEMO_PHONE_COUNTRY_CODE = "+291";
 
     private final ChurchRepository churchRepository;
@@ -738,7 +738,8 @@ public class TenantDemoWorkspaceSeederService {
                 .fullName(fullName)
                 .email(email.toLowerCase(Locale.ROOT))
                 .phoneNumber(phoneNumber)
-                .password(passwordEncoder.encode(DEMO_PASSWORD))
+                // Demo people are only there to look at, so nobody knows their password.
+                .password(passwordEncoder.encode(UUID.randomUUID().toString()))
                 .roles(new HashSet<>(roles))
                 .userType(userType)
                 .status(UserStatus.ACTIVE)
