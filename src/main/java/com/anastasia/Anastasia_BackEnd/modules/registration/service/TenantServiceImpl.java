@@ -371,7 +371,10 @@ public class TenantServiceImpl implements TenantService {
            Optional.ofNullable(tenantDTO.getDefaultTimezone()).filter(StringUtils::hasText).ifPresent(tenantEntity::setDefaultTimezone);
            Optional.ofNullable(tenantDTO.getDefaultLocale()).filter(StringUtils::hasText).ifPresent(tenantEntity::setDefaultLocale);
            Optional.ofNullable(tenantDTO.getBillingEmail()).filter(StringUtils::hasText).map(this::normalizeOwnerEmail).ifPresent(tenantEntity::setBillingEmail);
-           Optional.ofNullable(tenantDTO.getStatus()).ifPresent(tenantEntity::setStatus);
+           // Suspending and reactivating a tenant is a platform decision, not the tenant's own.
+           if (hasAuthority(SecurityContextHolder.getContext().getAuthentication(), "MANAGE_TENANTS")) {
+               Optional.ofNullable(tenantDTO.getStatus()).ifPresent(tenantEntity::setStatus);
+           }
 
            tenantRepository.save(tenantEntity);
         }

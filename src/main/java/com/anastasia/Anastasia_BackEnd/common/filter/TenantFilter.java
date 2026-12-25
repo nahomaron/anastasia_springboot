@@ -14,6 +14,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
+import java.util.Set;
 import java.util.UUID;
 /*
 TenantFilter is a servlet filter responsible for resolving the tenant identifier for multi-tenant request
@@ -22,6 +23,8 @@ processing. It:
 2 - Falls back to decoding the tenant ID from the JWT token if the header is absent.
 3 - Sets the TenantContext for the duration of the request.
 4 - Clears the context after the request is processed.
+A signed-in user without a tenant gets no tenant context, whatever the header says. Only platform staff
+may name a tenant they do not belong to.
 This enables tenant-based data isolation across the application.
  */
 @Component
@@ -29,6 +32,8 @@ This enables tenant-based data isolation across the application.
 public class TenantFilter extends OncePerRequestFilter {
     private static final String PLATFORM_ADMIN_PATH_PREFIX = "/api/v1/platform/admin";
     private static final String PLATFORM_ADMIN_AUTHORITY = "ROLE_PLATFORM_ADMIN";
+    private static final Set<String> ANY_TENANT_AUTHORITIES =
+            Set.of(PLATFORM_ADMIN_AUTHORITY, "ROLE_DEVELOPER_SUPER_USER", "MANAGE_TENANTS", "VIEW_ALL_DATA");
 
     private final JwtUtil jwtUtil;
     @Override
@@ -36,7 +41,7 @@ public class TenantFilter extends OncePerRequestFilter {
                                     HttpServletResponse httpServletResponse,
                                     FilterChain filterChain) throws IOException, ServletException {
 
-        if (isPlatformAdminRequest(httpServletRequest)) {
+        if (isPlatformAdminRequest(httpServletRequest) || isSignedInWithoutAnyTenant()) {
             TenantContext.setTenantId(null);
             try {
                 filterChain.doFilter(httpServletRequest, httpServletResponse);
@@ -108,6 +113,15 @@ public class TenantFilter extends OncePerRequestFilter {
             return principal.getTenantId();
         }
         return null;
+    }
+
+    private boolean isSignedInWithoutAnyTenant() {
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        return authentication != null
+                && authentication.getPrincipal() instanceof UserPrincipal principal
+                && principal.getTenantId() == null
+                && authentication.getAuthorities().stream()
+                        .noneMatch(authority -> ANY_TENANT_AUTHORITIES.contains(authority.getAuthority()));
     }
 
     private boolean isPlatformAdminRequest(HttpServletRequest request) {

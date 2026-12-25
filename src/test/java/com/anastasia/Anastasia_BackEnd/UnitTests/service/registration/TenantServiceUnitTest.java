@@ -264,6 +264,44 @@ public class TenantServiceUnitTest {
     }
 
     @Test
+    void updateTenant_shouldIgnoreStatusSentByTheTenantsOwnUser() {
+        TenantEntity tenant = TestDataUtil.createTestTenantEntity();
+        tenant.setId(UUID.randomUUID());
+        tenant.setStatus(TenantStatus.SUSPENDED);
+        UserEntity owner = TestDataUtil.createTestUserEntityA();
+        owner.setTenant(tenant);
+        SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
+                new UserPrincipal(owner), null, List.of(new SimpleGrantedAuthority("OWN_SUBSCRIPTION"))));
+        when(tenantRepository.findById(tenant.getId())).thenReturn(Optional.of(tenant));
+
+        tenantService.updateTenant(tenant.getId(), statusAndNameChange());
+
+        assertThat(tenant.getStatus()).isEqualTo(TenantStatus.SUSPENDED);
+        assertThat(tenant.getDisplayName()).isEqualTo("New name");
+    }
+
+    @Test
+    void updateTenant_shouldLetPlatformStaffChangeStatus() {
+        TenantEntity tenant = TestDataUtil.createTestTenantEntity();
+        tenant.setId(UUID.randomUUID());
+        tenant.setStatus(TenantStatus.SUSPENDED);
+        SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
+                "platform-admin", null, List.of(new SimpleGrantedAuthority("MANAGE_TENANTS"))));
+        when(tenantRepository.findById(tenant.getId())).thenReturn(Optional.of(tenant));
+
+        tenantService.updateTenant(tenant.getId(), statusAndNameChange());
+
+        assertThat(tenant.getStatus()).isEqualTo(TenantStatus.ACTIVE);
+    }
+
+    private TenantDTO statusAndNameChange() {
+        TenantDTO change = new TenantDTO();
+        change.setStatus(TenantStatus.ACTIVE);
+        change.setDisplayName("New name");
+        return change;
+    }
+
+    @Test
     void unsubscribeTenant_shouldAllowPlatformTenantManagersAcrossTenants() {
         TenantEntity targetTenant = TestDataUtil.createTestTenantEntity();
         SecurityContextHolder.getContext().setAuthentication(

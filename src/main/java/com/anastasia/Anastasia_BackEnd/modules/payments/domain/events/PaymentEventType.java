@@ -11,6 +11,7 @@ public enum PaymentEventType {
     PAYMENT_INITIATED("Payment"),
     PAYMENT_AUTHORIZED("Payment"),
     PAYMENT_CAPTURED("Payment"),
+    PAYMENT_REFUNDED("Payment"),
     PAYMENT_FAILED("Payment"),
 
     SUBSCRIPTION_INITIATED("PaymentSubscription"),

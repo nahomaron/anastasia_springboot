@@ -1,6 +1,7 @@
 package com.anastasia.Anastasia_BackEnd.modules.accounting.service.impl;
 
 import com.anastasia.Anastasia_BackEnd.modules.accounting.dto.*;
+import com.anastasia.Anastasia_BackEnd.modules.accounting.dto.PaymentRefundedMessage;
 import com.anastasia.Anastasia_BackEnd.modules.accounting.enums.AccountType;
 import com.anastasia.Anastasia_BackEnd.modules.accounting.enums.TransactionType;
 import com.anastasia.Anastasia_BackEnd.modules.accounting.exception.InsufficientFundsException;
@@ -274,6 +275,64 @@ public class TransactionServiceImpl implements TransactionService {
 
         postTransaction(transaction);
         return toDto(transaction);
+    }
+
+    @Override
+    @Transactional
+    public TransactionDto recordPaymentRefund(PaymentRefundedMessage message) {
+        String reference = message.getPaymentId() + ":refund:" + message.getTotalRefundedMinor();
+        var existing = transactionRepository.findByTenantIdAndExternalReferenceAndSourceSystem(
+                message.getTenantId(), reference, SOURCE_PAYMENTS);
+        if (existing.isPresent()) {
+            log.info("Payment refund already posted (transactionId={}). Skipping replay.", existing.get().getId());
+            return toDto(existing.get());
+        }
+
+        Transaction capture = transactionRepository.findByTenantIdAndExternalReferenceAndSourceSystem(
+                        message.getTenantId(), message.getPaymentId(), SOURCE_PAYMENTS)
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        "The refunded payment is not in the ledger yet: " + message.getPaymentId()));
+        LedgerEntry assetEntry = findEntry(capture, AccountType.ASSET);
+        LedgerEntry incomeEntry = findEntry(capture, AccountType.INCOME);
+        BigDecimal amount = toMajor(message.getAmountMinor(), message.getCurrency());
+        if (amount.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new InvalidTransactionException("Refund must have a positive amount");
+        }
+
+        // Same order as a capture, so that the two cannot deadlock.
+        Account assetAccount = getAccountForUpdate(assetEntry.getAccount().getId(), message.getTenantId());
+        Account incomeAccount = getAccountForUpdate(incomeEntry.getAccount().getId(), message.getTenantId());
+
+        Transaction transaction = Transaction.builder()
+                .tenantId(message.getTenantId())
+                .date(resolveTransactionDate(message.getRefundedAt()))
+                .description("Refunded: " + capture.getDescription())
+                .type(TransactionType.INCOME)
+                .externalReference(reference)
+                .sourceSystem(SOURCE_PAYMENTS)
+                .build();
+        transaction.addLedgerEntry(LedgerEntry.builder()
+                .account(incomeAccount)
+                .debit(amount)
+                .credit(BigDecimal.ZERO)
+                .fund(incomeEntry.getFund())
+                .build());
+        transaction.addLedgerEntry(LedgerEntry.builder()
+                .account(assetAccount)
+                .debit(BigDecimal.ZERO)
+                .credit(amount)
+                .build());
+
+        postTransaction(transaction);
+        return toDto(transaction);
+    }
+
+    private LedgerEntry findEntry(Transaction transaction, AccountType type) {
+        return transaction.getLedgerEntries().stream()
+                .filter(entry -> entry.getAccount().getType() == type)
+                .findFirst()
+                .orElseThrow(() -> new InvalidTransactionException(
+                        "Transaction " + transaction.getId() + " has no " + type + " entry"));
     }
 
     @Override

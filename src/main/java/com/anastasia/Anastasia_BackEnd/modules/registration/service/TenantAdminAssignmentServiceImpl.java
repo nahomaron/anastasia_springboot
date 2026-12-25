@@ -38,12 +38,7 @@ public class TenantAdminAssignmentServiceImpl implements TenantAdminAssignmentSe
     public TenantAdminAssignmentEntity inviteUserToTenant(UUID tenantId, UUID userId, TenantRole role, UUID actorUserId) {
         TenantEntity tenant = requireTenant(tenantId);
         UserEntity user = requireUser(userId);
-        if (user.getTenantId() != null && !tenantId.equals(user.getTenantId())) {
-            throw new IllegalStateException(messageService.get(
-                    "tenant.membership.userBelongsToAnotherTenant",
-                    "User belongs to another tenant"
-            ));
-        }
+        ensureNotInAnotherTenant(user, tenantId);
 
         TenantRole resolvedRole = role != null ? role : TenantRole.COMMITTEE;
 
@@ -85,11 +80,12 @@ public class TenantAdminAssignmentServiceImpl implements TenantAdminAssignmentSe
         TenantAdminAssignmentEntity entity = requireTenantAdminAssignment(tenantId, userId);
         ensurePrimaryOwnerConstraint(tenantId, entity.getRole(), entity);
         ensureNoOtherActiveMembership(userId, tenantId);
+        UserEntity user = requireUser(userId);
+        ensureNotInAnotherTenant(user, tenantId);
         entity.setStatus(MembershipStatus.ACTIVE);
         entity.setUpdatedByUserId(actorUserId);
         TenantAdminAssignmentEntity saved = tenantAdminAssignmentRepository.save(entity);
 
-        UserEntity user = requireUser(userId);
         user.assignAffiliatedTenant(saved.getTenant());
         userRepository.save(user);
         auditLogService.record(
@@ -221,6 +217,15 @@ public class TenantAdminAssignmentServiceImpl implements TenantAdminAssignmentSe
             throw new IllegalStateException(messageService.get(
                     "tenant.membership.primaryOwner.alreadyExists",
                     "Tenant already has a PRIMARY_OWNER"
+            ));
+        }
+    }
+
+    private void ensureNotInAnotherTenant(UserEntity user, UUID tenantId) {
+        if (user.getTenantId() != null && !tenantId.equals(user.getTenantId())) {
+            throw new IllegalStateException(messageService.get(
+                    "tenant.membership.userBelongsToAnotherTenant",
+                    "User belongs to another tenant"
             ));
         }
     }

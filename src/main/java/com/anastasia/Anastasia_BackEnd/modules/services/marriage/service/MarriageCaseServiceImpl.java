@@ -25,6 +25,7 @@ import com.anastasia.Anastasia_BackEnd.modules.users.model.UserEntity;
 import com.anastasia.Anastasia_BackEnd.modules.users.model.SimpleUserDTO;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.persistence.EntityNotFoundException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -209,7 +210,7 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
     public MarriageCaseResponse createAdminInitiatedCase(MarriageAdminInitiationRequest request) {
         UserEntity currentUser = marriageSecuritySupport.requireCurrentUser();
         ensureAdminLike();
-        ChurchEntity church = resolveChurch(request.churchNumber());
+        ChurchEntity church = resolveOwnChurch(request.churchNumber());
         UUID tenantId = resolveTenantId(church);
 
         MarriageCaseEntity marriageCase = MarriageCaseEntity.builder()
@@ -246,13 +247,7 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
     @Override
     @Transactional(readOnly = true)
     public List<MarriageCaseResponse> listAccessibleCases() {
-        UserEntity currentUser = marriageSecuritySupport.requireCurrentUser();
-        UUID tenantId = currentUser.getAffiliatedTenantId() != null
-                ? currentUser.getAffiliatedTenantId()
-                : TenantContext.getTenantId();
-        if (tenantId == null) {
-            throw new IllegalStateException("Tenant context is required.");
-        }
+        UUID tenantId = requireCurrentTenantId();
 
         return marriageCaseRepository.findByTenantIdOrderByCreatedAtDesc(tenantId)
                 .stream()
@@ -271,7 +266,7 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
     @Transactional(readOnly = true)
     public List<MarriageCaseNoteResponse> listNotes(UUID caseId) {
         MarriageCaseEntity marriageCase = resolveAccessibleCase(caseId);
-        if (marriageSecuritySupport.isSecretaryLike() || marriageSecuritySupport.hasAnyRole("PRIEST")) {
+        if (isStaffFor(marriageCase)) {
             return marriageCaseNoteRepository.findByMarriageCaseIdOrderByCreatedAtDesc(marriageCase.getId())
                     .stream()
                     .map(this::toCaseNoteResponse)
@@ -293,7 +288,7 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
         MarriageCaseEntity marriageCase = resolveAccessibleCase(caseId);
         MarriagePartyEntity party = request.partyRole() == null ? null : resolveParty(marriageCase, request.partyRole());
 
-        if (!mayCreateNoteVisibility(request.visibility())) {
+        if (!mayCreateNote(marriageCase, request.visibility())) {
             throw new IllegalStateException("You do not have permission to create notes with this visibility.");
         }
 
@@ -323,7 +318,7 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
     @Override
     @Transactional(readOnly = true)
     public List<MarriageAuditEventResponse> listAuditEvents(UUID caseId) {
-        MarriageCaseEntity marriageCase = resolveAccessibleCase(caseId);
+        MarriageCaseEntity marriageCase = resolveOwnChurchCase(caseId);
         ensureSecretaryViewer();
         return marriageAuditEventRepository.findByMarriageCaseIdOrderByOccurredAtDesc(marriageCase.getId())
                 .stream()
@@ -334,7 +329,7 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
     @Override
     @Transactional(readOnly = true)
     public List<MarriageReviewResponse> listReviews(UUID caseId) {
-        MarriageCaseEntity marriageCase = resolveAccessibleCase(caseId);
+        MarriageCaseEntity marriageCase = resolveOwnChurchCase(caseId);
         ensureSecretaryViewer();
         return marriageReviewRepository.findByMarriageCaseIdOrderByReviewedAtDesc(marriageCase.getId())
                 .stream()
@@ -511,7 +506,7 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
         MarriagePartyEntity party = request.getPartyRole() == null ? null : resolveParty(marriageCase, request.getPartyRole());
         if (party != null) {
             ensurePartyEditableByCurrentUser(party, currentUser);
-        } else if (!marriageSecuritySupport.isAdminLike()) {
+        } else if (!isAdminFor(marriageCase)) {
             throw new IllegalStateException("Case-level document upload requires admin access.");
         }
         String normalizedCategory = normalizeCode(request.getDocumentCategory());
@@ -548,7 +543,7 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
 
         if (document.getParty() != null) {
             ensurePartyEditableByCurrentUser(document.getParty(), currentUser);
-        } else if (!marriageSecuritySupport.isAdminLike()) {
+        } else if (!isAdminFor(marriageCase)) {
             throw new IllegalStateException("Only admin users may delete case-level documents.");
         }
 
@@ -560,7 +555,7 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
     public MarriageCaseResponse secretaryReturnForCorrection(UUID caseId, MarriageReviewActionRequest request) {
         UserEntity currentUser = marriageSecuritySupport.requireCurrentUser();
         ensureSecretaryLike();
-        MarriageCaseEntity marriageCase = resolveAccessibleCase(caseId);
+        MarriageCaseEntity marriageCase = resolveOwnChurchCase(caseId);
         requireCurrentStatus(marriageCase, MarriageCaseStatus.SECRETARY_REVIEW_PENDING);
 
         updateCaseStatus(marriageCase, MarriageCaseStatus.SECRETARY_RETURNED_FOR_CORRECTION, request.reason(), currentUser.getUuid());
@@ -574,7 +569,7 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
     public MarriageCaseResponse secretaryApproveCivilChecks(UUID caseId, MarriageReviewActionRequest request) {
         UserEntity currentUser = marriageSecuritySupport.requireCurrentUser();
         ensureSecretaryLike();
-        MarriageCaseEntity marriageCase = resolveAccessibleCase(caseId);
+        MarriageCaseEntity marriageCase = resolveOwnChurchCase(caseId);
         if (marriageCase.getStatus() == MarriageCaseStatus.BOTH_SUBMITTED) {
             updateCaseStatus(marriageCase, MarriageCaseStatus.SECRETARY_REVIEW_PENDING, "Secretary review opened", currentUser.getUuid());
         }
@@ -595,7 +590,7 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
     public MarriageCaseResponse adminHold(UUID caseId, MarriageReviewActionRequest request) {
         UserEntity currentUser = marriageSecuritySupport.requireCurrentUser();
         ensureAdminLike();
-        MarriageCaseEntity marriageCase = resolveAccessibleCase(caseId);
+        MarriageCaseEntity marriageCase = resolveOwnChurchCase(caseId);
         requireCurrentStatus(marriageCase, MarriageCaseStatus.ADMIN_REVIEW_PENDING);
 
         updateCaseStatus(marriageCase, MarriageCaseStatus.ADMIN_ON_HOLD, request.reason(), currentUser.getUuid());
@@ -609,7 +604,7 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
     public MarriageCaseResponse adminReturnForCorrection(UUID caseId, MarriageReviewActionRequest request) {
         UserEntity currentUser = marriageSecuritySupport.requireCurrentUser();
         ensureAdminLike();
-        MarriageCaseEntity marriageCase = resolveAccessibleCase(caseId);
+        MarriageCaseEntity marriageCase = resolveOwnChurchCase(caseId);
         requireCurrentStatus(marriageCase, MarriageCaseStatus.ADMIN_REVIEW_PENDING);
 
         updateCaseStatus(marriageCase, MarriageCaseStatus.ADMIN_RETURNED_FOR_CORRECTION, request.reason(), currentUser.getUuid());
@@ -623,7 +618,7 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
     public MarriageCaseResponse adminReject(UUID caseId, MarriageReviewActionRequest request) {
         UserEntity currentUser = marriageSecuritySupport.requireCurrentUser();
         ensureAdminLike();
-        MarriageCaseEntity marriageCase = resolveAccessibleCase(caseId);
+        MarriageCaseEntity marriageCase = resolveOwnChurchCase(caseId);
         requireCurrentStatus(marriageCase, MarriageCaseStatus.ADMIN_REVIEW_PENDING);
 
         updateCaseStatus(marriageCase, MarriageCaseStatus.SECRETARY_REJECTED, request.reason(), currentUser.getUuid());
@@ -637,7 +632,7 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
     public MarriageCaseResponse adminApprove(UUID caseId, MarriageReviewActionRequest request) {
         UserEntity currentUser = marriageSecuritySupport.requireCurrentUser();
         ensureAdminLike();
-        MarriageCaseEntity marriageCase = resolveAccessibleCase(caseId);
+        MarriageCaseEntity marriageCase = resolveOwnChurchCase(caseId);
         requireCurrentStatus(marriageCase, MarriageCaseStatus.ADMIN_REVIEW_PENDING);
 
         marriageCase.setAdminApprovalGranted(true);
@@ -664,11 +659,10 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
     public MarriageConfessorApprovalResponse recordInAppConfessorApproval(UUID caseId, MarriageConfessorApprovalRequest request) {
         UserEntity currentUser = marriageSecuritySupport.requireCurrentUser();
         ensureSecretaryLike();
-        MarriageCaseEntity marriageCase = resolveAccessibleCase(caseId);
+        MarriageCaseEntity marriageCase = resolveOwnChurchCase(caseId);
         requireCurrentStatus(marriageCase, MarriageCaseStatus.WAITING_FOR_CONFESSOR_APPROVAL);
 
-        UserEntity priestUser = userRepository.findById(request.priestUserId())
-                .orElseThrow(() -> new IllegalStateException("Priest user not found."));
+        UserEntity priestUser = resolvePriestUser(request.priestUserId());
         MarriagePartyEntity party = request.partyRole() == null ? null : resolveParty(marriageCase, request.partyRole());
 
         MarriageConfessorApprovalEntity approval = marriageConfessorApprovalRepository.save(MarriageConfessorApprovalEntity.builder()
@@ -697,7 +691,7 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
     public MarriageConfessorApprovalResponse recordExternalConfessorApproval(UUID caseId, MarriageExternalConfessorApprovalRequest request) {
         UserEntity currentUser = marriageSecuritySupport.requireCurrentUser();
         ensureSecretaryLike();
-        MarriageCaseEntity marriageCase = resolveAccessibleCase(caseId);
+        MarriageCaseEntity marriageCase = resolveOwnChurchCase(caseId);
         requireCurrentStatus(marriageCase, MarriageCaseStatus.WAITING_FOR_CONFESSOR_APPROVAL);
 
         MarriagePartyEntity party = request.partyRole() == null ? null : resolveParty(marriageCase, request.partyRole());
@@ -729,7 +723,7 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
     public MarriageConfessorApprovalResponse recordConfessorBlock(UUID caseId, MarriageConfessorBlockRequest request) {
         UserEntity currentUser = marriageSecuritySupport.requireCurrentUser();
         ensureSecretaryLike();
-        MarriageCaseEntity marriageCase = resolveAccessibleCase(caseId);
+        MarriageCaseEntity marriageCase = resolveOwnChurchCase(caseId);
         requireCurrentStatus(marriageCase, MarriageCaseStatus.WAITING_FOR_CONFESSOR_APPROVAL);
 
         MarriagePartyEntity party = request.partyRole() == null ? null : resolveParty(marriageCase, request.partyRole());
@@ -758,7 +752,7 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
     public MarriageConfessorApprovalResponse recordDioceseOverride(UUID caseId, MarriageDioceseOverrideRequest request) {
         UserEntity currentUser = marriageSecuritySupport.requireCurrentUser();
         ensureAdminLike();
-        MarriageCaseEntity marriageCase = resolveAccessibleCase(caseId);
+        MarriageCaseEntity marriageCase = resolveOwnChurchCase(caseId);
         if (marriageCase.getStatus() != MarriageCaseStatus.WAITING_FOR_CONFESSOR_APPROVAL
                 && marriageCase.getStatus() != MarriageCaseStatus.CONFESSOR_BLOCKED) {
             throw new IllegalStateException("Diocese override is only allowed during confessor gating.");
@@ -802,7 +796,7 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
     public MarriageImpedimentResponse createImpediment(UUID caseId, MarriageImpedimentCreateRequest request) {
         UserEntity currentUser = marriageSecuritySupport.requireCurrentUser();
         ensureSecretaryLike();
-        MarriageCaseEntity marriageCase = resolveAccessibleCase(caseId);
+        MarriageCaseEntity marriageCase = resolveOwnChurchCase(caseId);
         MarriagePartyEntity party = request.partyRole() == null ? null : resolveParty(marriageCase, request.partyRole());
 
         MarriageImpedimentEntity impediment = marriageImpedimentRepository.save(MarriageImpedimentEntity.builder()
@@ -825,7 +819,7 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
     public MarriageImpedimentResponse resolveImpediment(UUID caseId, UUID impedimentId, MarriageImpedimentResolveRequest request) {
         UserEntity currentUser = marriageSecuritySupport.requireCurrentUser();
         ensureSecretaryLike();
-        MarriageCaseEntity marriageCase = resolveAccessibleCase(caseId);
+        MarriageCaseEntity marriageCase = resolveOwnChurchCase(caseId);
         MarriageImpedimentEntity impediment = marriageImpedimentRepository.findById(impedimentId)
                 .orElseThrow(() -> new IllegalStateException("Marriage impediment not found."));
         if (!marriageCase.getId().equals(impediment.getMarriageCase().getId())) {
@@ -844,11 +838,7 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
     @Override
     @Transactional(readOnly = true)
     public List<MarriagePriestLookupResponse> listActivePriests(Long churchId, String query) {
-        UserEntity currentUser = marriageSecuritySupport.requireCurrentUser();
-        UUID tenantId = currentUser.getAffiliatedTenantId() != null ? currentUser.getAffiliatedTenantId() : TenantContext.getTenantId();
-        if (tenantId == null) {
-            throw new IllegalStateException("Tenant context is required.");
-        }
+        UUID tenantId = requireCurrentTenantId();
         String effectiveQuery = trimToNull(query);
         List<SimpleUserDTO> users = StringUtils.hasText(effectiveQuery)
                 ? userRepository.searchByTenantIdAndRoles(tenantId, effectiveQuery, Set.of("PRIEST"))
@@ -874,7 +864,7 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
     public MarriageManualPaymentResponse recordManualPayment(UUID caseId, MarriageManualPaymentRequest request) {
         UserEntity currentUser = marriageSecuritySupport.requireCurrentUser();
         ensureSecretaryLike();
-        MarriageCaseEntity marriageCase = resolveAccessibleCase(caseId);
+        MarriageCaseEntity marriageCase = resolveOwnChurchCase(caseId);
 
         if (marriageCase.getStatus() == MarriageCaseStatus.ADMIN_APPROVED_PENDING_PAYMENT) {
             updateCaseStatus(marriageCase, MarriageCaseStatus.WAITING_FOR_MANUAL_PAYMENT, "Waiting for manual payment", currentUser.getUuid());
@@ -901,7 +891,7 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
     public MarriageManualPaymentResponse verifyManualPayment(UUID caseId, UUID paymentId, MarriageManualPaymentVerificationRequest request) {
         UserEntity currentUser = marriageSecuritySupport.requireCurrentUser();
         ensureSecretaryLike();
-        MarriageCaseEntity marriageCase = resolveAccessibleCase(caseId);
+        MarriageCaseEntity marriageCase = resolveOwnChurchCase(caseId);
         MarriageManualPaymentEntity payment = marriageManualPaymentRepository.findById(paymentId)
                 .orElseThrow(() -> new IllegalStateException("Marriage manual payment not found."));
         if (!marriageCase.getId().equals(payment.getMarriageCase().getId())) {
@@ -936,7 +926,7 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
     public MarriageWitnessResponse addWitness(UUID caseId, MarriageWitnessUpsertRequest request) {
         UserEntity currentUser = marriageSecuritySupport.requireCurrentUser();
         ensureSecretaryLike();
-        MarriageCaseEntity marriageCase = resolveAccessibleCase(caseId);
+        MarriageCaseEntity marriageCase = resolveOwnChurchCase(caseId);
         MarriageWitnessEntity witness = applyWitnessRequest(
                 MarriageWitnessEntity.builder().marriageCase(marriageCase).build(),
                 marriageCase,
@@ -952,7 +942,7 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
     public MarriageWitnessResponse updateWitness(UUID caseId, UUID witnessId, MarriageWitnessUpsertRequest request) {
         UserEntity currentUser = marriageSecuritySupport.requireCurrentUser();
         ensureSecretaryLike();
-        MarriageCaseEntity marriageCase = resolveAccessibleCase(caseId);
+        MarriageCaseEntity marriageCase = resolveOwnChurchCase(caseId);
         MarriageWitnessEntity witness = marriageWitnessRepository.findById(witnessId)
                 .orElseThrow(() -> new IllegalStateException("Marriage witness not found."));
         if (!marriageCase.getId().equals(witness.getMarriageCase().getId())) {
@@ -967,7 +957,7 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
     @Transactional
     public void deleteWitness(UUID caseId, UUID witnessId) {
         ensureSecretaryLike();
-        MarriageCaseEntity marriageCase = resolveAccessibleCase(caseId);
+        MarriageCaseEntity marriageCase = resolveOwnChurchCase(caseId);
         MarriageWitnessEntity witness = marriageWitnessRepository.findById(witnessId)
                 .orElseThrow(() -> new IllegalStateException("Marriage witness not found."));
         if (!marriageCase.getId().equals(witness.getMarriageCase().getId())) {
@@ -981,15 +971,14 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
     public MarriagePriestAssignmentResponse assignPriest(UUID caseId, MarriagePriestAssignmentRequest request) {
         UserEntity currentUser = marriageSecuritySupport.requireCurrentUser();
         ensureAdminLike();
-        MarriageCaseEntity marriageCase = resolveAccessibleCase(caseId);
+        MarriageCaseEntity marriageCase = resolveOwnChurchCase(caseId);
         if (marriageCase.getStatus() != MarriageCaseStatus.READY_FOR_SCHEDULING
                 && marriageCase.getStatus() != MarriageCaseStatus.PAYMENT_CONFIRMED
                 && marriageCase.getStatus() != MarriageCaseStatus.PRIEST_ASSIGNED) {
             throw new IllegalStateException("Priest assignment requires the case to be payment-confirmed or ready for scheduling.");
         }
 
-        UserEntity priest = userRepository.findById(request.priestUserId())
-                .orElseThrow(() -> new IllegalStateException("Priest user not found."));
+        UserEntity priest = resolvePriestUser(request.priestUserId());
         marriagePriestAssignmentRepository.findFirstByMarriageCaseIdAndActiveTrue(marriageCase.getId())
                 .ifPresent(existing -> {
                     existing.setActive(false);
@@ -1021,7 +1010,7 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
     public MarriageScheduleResponse proposeSchedule(UUID caseId, MarriageScheduleRequest request) {
         UserEntity currentUser = marriageSecuritySupport.requireCurrentUser();
         ensureAdminLike();
-        MarriageCaseEntity marriageCase = resolveAccessibleCase(caseId);
+        MarriageCaseEntity marriageCase = resolveOwnChurchCase(caseId);
         requireAssignedPriest(marriageCase);
 
         MarriageScheduleEntity schedule = findOrCreateSchedule(marriageCase);
@@ -1038,7 +1027,7 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
     public MarriageScheduleResponse confirmSchedule(UUID caseId, MarriageScheduleRequest request) {
         UserEntity currentUser = marriageSecuritySupport.requireCurrentUser();
         ensureAdminLike();
-        MarriageCaseEntity marriageCase = resolveAccessibleCase(caseId);
+        MarriageCaseEntity marriageCase = resolveOwnChurchCase(caseId);
         MarriageScheduleEntity schedule = findOrCreateSchedule(marriageCase);
         UUID assignedPriestUserId = requireAssignedPriest(marriageCase);
 
@@ -1060,7 +1049,7 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
     public MarriageScheduleResponse reschedule(UUID caseId, MarriageScheduleRequest request) {
         UserEntity currentUser = marriageSecuritySupport.requireCurrentUser();
         ensureAdminLike();
-        MarriageCaseEntity marriageCase = resolveAccessibleCase(caseId);
+        MarriageCaseEntity marriageCase = resolveOwnChurchCase(caseId);
         MarriageScheduleEntity schedule = marriageScheduleRepository.findByMarriageCaseId(marriageCase.getId())
                 .stream()
                 .findFirst()
@@ -1084,7 +1073,7 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
     public MarriageScheduleResponse cancelSchedule(UUID caseId, MarriageScheduleCancellationRequest request) {
         UserEntity currentUser = marriageSecuritySupport.requireCurrentUser();
         ensureAdminLike();
-        MarriageCaseEntity marriageCase = resolveAccessibleCase(caseId);
+        MarriageCaseEntity marriageCase = resolveOwnChurchCase(caseId);
         MarriageScheduleEntity schedule = marriageScheduleRepository.findByMarriageCaseId(marriageCase.getId())
                 .stream()
                 .findFirst()
@@ -1103,7 +1092,7 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
     public MarriageCaseResponse completeCeremony(UUID caseId, MarriageCeremonyCompletionRequest request) {
         UserEntity currentUser = marriageSecuritySupport.requireCurrentUser();
         ensureAdminLike();
-        MarriageCaseEntity marriageCase = resolveAccessibleCase(caseId);
+        MarriageCaseEntity marriageCase = resolveOwnChurchCase(caseId);
         if (marriageCase.getStatus() != MarriageCaseStatus.SCHEDULED
                 && marriageCase.getStatus() != MarriageCaseStatus.CEREMONY_CONFIRMED) {
             throw new IllegalStateException("Ceremony completion requires a scheduled or confirmed ceremony.");
@@ -1132,7 +1121,7 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
     public MarriageCertificateSequenceConfigResponse configureCertificateSequence(MarriageCertificateSequenceConfigRequest request) {
         UserEntity currentUser = marriageSecuritySupport.requireCurrentUser();
         ensureAdminLike();
-        ChurchEntity church = resolveChurch(request.churchNumber());
+        ChurchEntity church = resolveOwnChurch(request.churchNumber());
         UUID tenantId = resolveTenantId(church);
 
         marriageCertificateSequenceConfigRepository.findFirstByChurch_ChurchIdAndActiveTrue(church.getChurchId())
@@ -1160,7 +1149,7 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
     @Override
     @Transactional(readOnly = true)
     public MarriageCertificateSequenceConfigResponse getCertificateSequenceConfig(String churchNumber) {
-        ChurchEntity church = resolveChurch(churchNumber);
+        ChurchEntity church = resolveOwnChurch(churchNumber);
         MarriageCertificateSequenceConfigEntity config = marriageCertificateSequenceConfigRepository.findFirstByChurch_ChurchIdAndActiveTrue(church.getChurchId())
                 .orElseThrow(() -> new IllegalStateException("Marriage certificate sequence config not found for church."));
         return toSequenceConfigResponse(config);
@@ -1171,7 +1160,7 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
     public MarriageCertificateResponse prepareCertificate(UUID caseId, MarriageCertificatePrepareRequest request) {
         UserEntity currentUser = marriageSecuritySupport.requireCurrentUser();
         ensureAdminLike();
-        MarriageCaseEntity marriageCase = resolveAccessibleCase(caseId);
+        MarriageCaseEntity marriageCase = resolveOwnChurchCase(caseId);
         marriageCaseDomainValidator.requireCaseReadyForCertificate(marriageCase);
         if (marriageCase.getStatus() != MarriageCaseStatus.CEREMONY_COMPLETED
                 && marriageCase.getStatus() != MarriageCaseStatus.CERTIFICATE_READY) {
@@ -1205,7 +1194,7 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
     public MarriageCertificateResponse issueCertificate(UUID caseId, MarriageCertificateIssueRequest request) {
         UserEntity currentUser = marriageSecuritySupport.requireCurrentUser();
         ensureAdminLike();
-        MarriageCaseEntity marriageCase = resolveAccessibleCase(caseId);
+        MarriageCaseEntity marriageCase = resolveOwnChurchCase(caseId);
         MarriageCertificateEntity certificate = marriageCertificateRepository.findFirstByMarriageCaseIdOrderByIssuedDateDesc(marriageCase.getId())
                 .orElseThrow(() -> new IllegalStateException("Prepared marriage certificate not found."));
 
@@ -1256,8 +1245,8 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
     @Override
     @Transactional(readOnly = true)
     public List<MarriageCertificateResponse> listCertificateRegistry() {
-        marriageSecuritySupport.requireCurrentUser();
-        return marriageCertificateRepository.findByStatusOrderByIssuedDateDesc(MarriageCertificateStatus.ISSUED)
+        return marriageCertificateRepository.findByMarriageCase_TenantIdAndStatusOrderByIssuedDateDesc(
+                        requireCurrentTenantId(), MarriageCertificateStatus.ISSUED)
                 .stream()
                 .map(this::toCertificateResponse)
                 .toList();
@@ -1269,7 +1258,8 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
         UserEntity currentUser = marriageSecuritySupport.requireCurrentUser();
         ensureAdminLike();
         MarriageCertificateEntity certificate = marriageCertificateRepository.findById(certificateId)
-                .orElseThrow(() -> new IllegalStateException("Marriage certificate not found."));
+                .filter(found -> isOfCurrentTenant(found.getMarriageCase()))
+                .orElseThrow(() -> new EntityNotFoundException("Marriage certificate not found."));
         if (certificate.getStatus() != MarriageCertificateStatus.ISSUED && certificate.getStatus() != MarriageCertificateStatus.AMENDED) {
             throw new IllegalStateException("Only issued marriage certificates can be amended.");
         }
@@ -1382,15 +1372,58 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
     private MarriageCaseEntity resolveAccessibleCase(UUID caseId) {
         UserEntity currentUser = marriageSecuritySupport.requireCurrentUser();
         MarriageCaseEntity marriageCase = marriageCaseRepository.findById(caseId)
-                .orElseThrow(() -> new IllegalStateException("Marriage case not found."));
+                .orElseThrow(this::caseNotFound);
 
         boolean memberVisible = marriageCase.getParties().stream()
                 .anyMatch(p -> currentUser.getUuid().equals(p.getLinkedUserId()));
-        boolean staffVisible = marriageSecuritySupport.isSecretaryLike() || marriageSecuritySupport.hasAnyRole("PRIEST");
-        if (!memberVisible && !marriageSecuritySupport.isAdminLike() && !staffVisible) {
-            throw new IllegalStateException("You do not have access to this marriage case.");
+        if (!memberVisible && !isStaffFor(marriageCase)) {
+            throw caseNotFound();
         }
         return marriageCase;
+    }
+
+    /** For staff operations. A bride or groom who is staff at another church is only an applicant here. */
+    private MarriageCaseEntity resolveOwnChurchCase(UUID caseId) {
+        return marriageCaseRepository.findById(caseId)
+                .filter(this::isOfCurrentTenant)
+                .orElseThrow(this::caseNotFound);
+    }
+
+    private EntityNotFoundException caseNotFound() {
+        return new EntityNotFoundException("Marriage case not found.");
+    }
+
+    private boolean isStaffFor(MarriageCaseEntity marriageCase) {
+        return isOfCurrentTenant(marriageCase)
+                && (marriageSecuritySupport.isSecretaryLike() || marriageSecuritySupport.hasAnyRole("PRIEST"));
+    }
+
+    private boolean isAdminFor(MarriageCaseEntity marriageCase) {
+        return isOfCurrentTenant(marriageCase) && marriageSecuritySupport.isAdminLike();
+    }
+
+    private boolean isOfCurrentTenant(MarriageCaseEntity marriageCase) {
+        return marriageCase.getTenantId().equals(currentTenantId());
+    }
+
+    private UUID currentTenantId() {
+        UUID ownTenantId = marriageSecuritySupport.requireCurrentUser().getAffiliatedTenantId();
+        return ownTenantId != null ? ownTenantId : TenantContext.getTenantId();
+    }
+
+    private UUID requireCurrentTenantId() {
+        UUID tenantId = currentTenantId();
+        if (tenantId == null) {
+            throw new IllegalStateException("Tenant context is required.");
+        }
+        return tenantId;
+    }
+
+    private UserEntity resolvePriestUser(UUID priestUserId) {
+        UUID tenantId = requireCurrentTenantId();
+        return userRepository.findById(priestUserId)
+                .filter(priest -> tenantId.equals(priest.getTenantId()))
+                .orElseThrow(() -> new IllegalStateException("Priest user not found."));
     }
 
     private MarriagePartyEntity resolveParty(MarriageCaseEntity marriageCase, MarriagePartyRole partyRole) {
@@ -1400,10 +1433,11 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
 
     private void ensurePartyEditableByCurrentUser(MarriagePartyEntity party, UserEntity currentUser) {
         boolean owner = currentUser.getUuid().equals(party.getLinkedUserId());
-        if (!owner && !marriageSecuritySupport.isAdminLike()) {
+        boolean admin = isAdminFor(party.getMarriageCase());
+        if (!owner && !admin) {
             throw new IllegalStateException("You cannot edit this party.");
         }
-        if (!party.isEditable() && !marriageSecuritySupport.isAdminLike()) {
+        if (!party.isEditable() && !admin) {
             throw new IllegalStateException("This party is no longer editable.");
         }
     }
@@ -1418,6 +1452,14 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
         String normalized = churchNumber == null ? null : churchNumber.replace("\"", "").trim();
         return churchRepository.findByChurchNumber(normalized)
                 .orElseThrow(() -> new IllegalStateException("Church not found for number: " + normalized));
+    }
+
+    private ChurchEntity resolveOwnChurch(String churchNumber) {
+        ChurchEntity church = resolveChurch(churchNumber);
+        if (!requireCurrentTenantId().equals(resolveTenantId(church))) {
+            throw new IllegalStateException("Church not found for number: " + churchNumber);
+        }
+        return church;
     }
 
     private UUID resolveTenantId(ChurchEntity church) {
@@ -1506,14 +1548,12 @@ public class MarriageCaseServiceImpl implements MarriageCaseService {
         }
     }
 
-    private boolean mayCreateNoteVisibility(MarriageNoteVisibility visibility) {
-        if (marriageSecuritySupport.isSecretaryLike()) {
+    private boolean mayCreateNote(MarriageCaseEntity marriageCase, MarriageNoteVisibility visibility) {
+        if (visibility == MarriageNoteVisibility.APPLICANT_VISIBLE) {
             return true;
         }
-        if (marriageSecuritySupport.hasAnyRole("PRIEST")) {
-            return visibility != MarriageNoteVisibility.INTERNAL_ADMIN;
-        }
-        return visibility == MarriageNoteVisibility.APPLICANT_VISIBLE;
+        return isStaffFor(marriageCase)
+                && (marriageSecuritySupport.isSecretaryLike() || visibility != MarriageNoteVisibility.INTERNAL_ADMIN);
     }
 
     private String resolveActorRole(UserEntity user) {
