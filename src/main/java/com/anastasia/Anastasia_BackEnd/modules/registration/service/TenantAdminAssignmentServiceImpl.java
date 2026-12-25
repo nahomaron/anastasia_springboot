@@ -82,6 +82,12 @@ public class TenantAdminAssignmentServiceImpl implements TenantAdminAssignmentSe
         ensureNoOtherActiveMembership(userId, tenantId);
         UserEntity user = requireUser(userId);
         ensureNotInAnotherTenant(user, tenantId);
+        if (user.getTenantId() == null && !userId.equals(actorUserId)) {
+            throw new IllegalStateException(messageService.get(
+                    "tenant.membership.invitation.mustBeAccepted",
+                    "The invited person must accept the invitation"
+            ));
+        }
         entity.setStatus(MembershipStatus.ACTIVE);
         entity.setUpdatedByUserId(actorUserId);
         TenantAdminAssignmentEntity saved = tenantAdminAssignmentRepository.save(entity);
@@ -100,6 +106,18 @@ public class TenantAdminAssignmentServiceImpl implements TenantAdminAssignmentSe
                 "Activated tenant membership for user " + userId + " with role " + saved.getRole()
         );
         return saved;
+    }
+
+    @Override
+    @Transactional
+    public TenantAdminAssignmentEntity acceptInvitation(UUID tenantId, UUID userId) {
+        if (requireTenantAdminAssignment(tenantId, userId).getStatus() != MembershipStatus.INVITED) {
+            throw new IllegalStateException(messageService.get(
+                    "tenant.membership.invitation.notOpen",
+                    "There is no open invitation"
+            ));
+        }
+        return activateMembership(tenantId, userId, userId);
     }
 
     @Override

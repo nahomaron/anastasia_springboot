@@ -18,6 +18,8 @@ public interface TenantAdminAssignmentService {
      */
     TenantAdminAssignmentEntity activateMembership(UUID tenantId, UUID userId, UUID actorUserId);
 
+    TenantAdminAssignmentEntity acceptInvitation(UUID tenantId, UUID userId);
+
     /**
      * Changes tenant user role with ownership governance checks.
      */
