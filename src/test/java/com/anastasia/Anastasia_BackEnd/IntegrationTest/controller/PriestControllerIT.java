@@ -1,5 +1,9 @@
 package com.anastasia.Anastasia_BackEnd.IntegrationTest.controller;
 
+import com.anastasia.Anastasia_BackEnd.modules.users.model.UserEntity;
+import com.anastasia.Anastasia_BackEnd.core.auth.principal.UserPrincipal;
+import com.anastasia.Anastasia_BackEnd.core.auth.permission.PermissionType;
+import com.anastasia.Anastasia_BackEnd.core.auth.permission.Permission;
 import com.anastasia.Anastasia_BackEnd.TestDataUtil;
 import com.anastasia.Anastasia_BackEnd.Api.config.PostgresTestContainer;
 import com.anastasia.Anastasia_BackEnd.common.config.TenantContext;
@@ -36,12 +40,14 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.util.Map;
+import java.util.Set;
 
 import static org.hamcrest.Matchers.notNullValue;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.verify;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -130,7 +136,6 @@ class PriestControllerIT extends PostgresTestContainer {
     }
 
     @Test
-    @WithMockUser(authorities = {"VIEW_PRIESTS"})
     void testGetPriestById() throws Exception {
         ChurchEntity church = churchRepository.findByChurchNumber(churchNumber).orElse(null);
 
@@ -141,12 +146,11 @@ class PriestControllerIT extends PostgresTestContainer {
 
         assert priestEntity != null;
         mockMvc.perform(get("/api/v1/priests/{id}", priestEntity.getId())
-                        .header("Authorization", "Bearer " + jwtToken))
+                        .with(user(churchUser(PermissionType.VIEW_PRIESTS))))
                 .andExpect(status().isOk());
     }
 
     @Test
-    @WithMockUser(authorities = {"MANAGE_PRIESTS"})
     void testUpdatePriestDetails() throws Exception {
         PriestDTO priestDTO = TestDataUtil.createTestPriestDTO_B(churchNumber);
         priestService.registerPriest(priestDTO);
@@ -158,7 +162,7 @@ class PriestControllerIT extends PostgresTestContainer {
 
         mockMvc.perform(patch("/api/v1/priests/{id}", saved.getId())
                         .with(csrf())
-                        .header("Authorization", "Bearer " + jwtToken)
+                        .with(user(churchUser(PermissionType.MANAGE_PRIESTS)))
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(patchPayload)))
                 .andExpect(status().isAccepted())
@@ -166,7 +170,6 @@ class PriestControllerIT extends PostgresTestContainer {
     }
 
     @Test
-    @WithMockUser(authorities = {"MANAGE_PRIESTS"})
     void testDeletePriest() throws Exception {
         PriestDTO priestDTO = TestDataUtil.createTestPriestDTO_B(churchNumber);
         priestService.registerPriest(priestDTO);
@@ -174,7 +177,14 @@ class PriestControllerIT extends PostgresTestContainer {
 
         mockMvc.perform(post("/api/v1/priests/delete/{id}", saved.getId())
                         .with(csrf())
-                        .header("Authorization", "Bearer " + jwtToken))
+                        .with(user(churchUser(PermissionType.MANAGE_PRIESTS))))
                 .andExpect(status().isOk());
+    }
+
+    private UserPrincipal churchUser(PermissionType permission) {
+        UserEntity user = new UserEntity();
+        user.setEmail("church.user@example.com");
+        user.assignTenant(savedTenant);
+        return new UserPrincipal(user, Set.of(), Set.of(new Permission(permission)));
     }
 }
