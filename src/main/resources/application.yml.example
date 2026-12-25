@@ -1,0 +1,50 @@
+# Settings for running the API on your own computer. Copy this file to application.yml, which Git ignores.
+# Secrets go in a .env file in the project folder, never in here. The README has the steps.
+spring:
+  profiles:
+    default: dev
+  config:
+    import: classpath:application-staging.yml
+---
+# These replace the staging values.
+server:
+  address: 127.0.0.1
+spring:
+  docker:
+    compose:
+      enabled: false # Otherwise every start also launches Kafka, Redis and LocalStack, which this setup does not need.
+  datasource:
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:anastasia_dev}
+    username: ${DB_USER:postgres}
+    password: ${DB_PASSWORD:postgres}
+  security:
+    oauth2:
+      client:
+        registration:
+          google:
+            # The app does not start with an empty ID. Google sign-in needs real values in .env.
+            client-id: ${GOOGLE_CLIENT_ID:not-configured}
+            client-secret: ${GOOGLE_CLIENT_SECRET:not-configured}
+aws:
+  s3:
+    bucket: ${AWS_S3_BUCKET:anastasia-local}
+    endpoint: ${AWS_S3_ENDPOINT:http://localhost:4566}
+    prefix: ${AWS_S3_PREFIX:local}
+stripe:
+  success-url: ${STRIPE_SUCCESS_URL:http://localhost:4200/payments/success?pid={PAYMENT_ID}}
+  cancel-url: ${STRIPE_CANCEL_URL:http://localhost:4200/payments/cancel?pid={PAYMENT_ID}}
+app:
+  env: dev
+  public:
+    frontend-base-url: ${APP_FRONTEND_BASE_URL:http://localhost:4200}
+    backend-base-url: ${APP_BACKEND_BASE_URL:http://localhost:8080}
+  auth:
+    refresh-cookie:
+      secure: false
+      same-site: Lax
+  onboarding:
+    access-cookie:
+      secure: false
+      same-site: Lax
+  cors:
+    allowed-origins: ${APP_CORS_ALLOWED_ORIGINS:http://localhost:4200}
