@@ -105,6 +105,9 @@ public class HandleWebhookEventUseCase {
         payload.put("fees", fees);
         payload.put("net", net);
         payload.put("currency", currency != null ? currency : (pi.getAmount() != null ? pi.getAmount().getCurrency() : null));
+        // The receipt shows what the donor paid; the amounts above are in the currency of the Stripe account.
+        payload.put("paidAmount", pi.getAmount().getAmount());
+        payload.put("paidCurrency", pi.getAmount().getCurrency());
         payload.put("status", pi.getStatus().name());
         payload.put("tenantId", pi.getTenantId() != null ? pi.getTenantId().toString() : null);
         payload.put("purpose", pi.getPurpose() != null ? pi.getPurpose().name() : null);

@@ -84,7 +84,7 @@ class WebhookControllerUnitTest {
         Event event = paymentIntentSucceededEvent(paymentId, "pi_123", 10_000L, "usd", 1_729_000_000L);
         when(verifier.verify("{}", "sig")).thenReturn(event);
         when(stripeClient.retrieveCapturedChargeAmounts(any(PaymentIntent.class), eq(10_000L)))
-                .thenReturn(new StripeClient.CapturedChargeAmounts(10_000L, 321L, 9_679L));
+                .thenReturn(new StripeClient.CapturedChargeAmounts(10_000L, 321L, 9_679L, "usd"));
 
         ResponseEntity<Void> response = controller.handle("sig", "{}");
 

@@ -71,6 +71,14 @@ public class TenantAdminAssignmentController {
         return ResponseEntity.ok(toResponse(saved));
     }
 
+    /** For the invited person, who has no tenant of their own yet. */
+    @PreAuthorize("isAuthenticated()")
+    @PostMapping("/invitations/{tenantId}/accept")
+    public ResponseEntity<TenantAdminAssignmentResponse> acceptInvitation(@PathVariable UUID tenantId) {
+        return ResponseEntity.ok(toResponse(
+                tenantAdminAssignmentService.acceptInvitation(tenantId, currentActorUserId())));
+    }
+
     @PreAuthorize("@permissionEvaluator.hasAny(authentication, 'MANAGE_TENANT_USERS')")
     @PatchMapping("/{userId}/role")
     public ResponseEntity<TenantAdminAssignmentResponse> changeRole(

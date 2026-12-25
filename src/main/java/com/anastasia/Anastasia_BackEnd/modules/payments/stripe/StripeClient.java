@@ -3,18 +3,25 @@ package com.anastasia.Anastasia_BackEnd.modules.payments.stripe;
 import com.stripe.exception.StripeException;
 import com.stripe.model.BalanceTransaction;
 import com.stripe.model.Charge;
+import com.stripe.model.Dispute;
 import com.stripe.model.InvoicePayment;
 import com.stripe.model.PaymentIntent;
+import com.stripe.model.Refund;
 import com.stripe.model.Subscription;
 import com.stripe.model.checkout.Session;
 import com.stripe.net.RequestOptions;
+import com.stripe.param.DisputeListParams;
 import com.stripe.param.InvoicePaymentListParams;
+import com.stripe.param.RefundListParams;
 import com.stripe.param.checkout.SessionCreateParams;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Component;
 
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 
@@ -219,7 +226,7 @@ public class StripeClient {
     }
 
     /** Finds the charge behind a paid invoice, because the invoice itself does not say which payment settled it. */
-    public InvoiceCharge retrieveInvoiceCharge(String invoiceId, long amountPaidMinor) throws StripeException {
+    public InvoiceCharge retrieveInvoiceCharge(String invoiceId, long amountPaidMinor, String currency) throws StripeException {
         RequestOptions options = buildReadRequestOptions();
         var params = InvoicePaymentListParams.builder()
                 .setInvoice(invoiceId)
@@ -233,7 +240,7 @@ public class StripeClient {
             }
         }
         // Paid outside Stripe and only marked as paid there.
-        return new InvoiceCharge(invoiceId, CapturedChargeAmounts.withoutFees(amountPaidMinor));
+        return new InvoiceCharge(invoiceId, CapturedChargeAmounts.withoutFees(amountPaidMinor, currency));
     }
 
     public record InvoiceCharge(String providerReference, CapturedChargeAmounts amounts) {
@@ -241,13 +248,9 @@ public class StripeClient {
 
     public CapturedChargeAmounts retrieveCapturedChargeAmounts(PaymentIntent paymentIntent, long fallbackGrossAmountMinor)
             throws StripeException {
-        if (paymentIntent == null) {
-            return CapturedChargeAmounts.withoutFees(fallbackGrossAmountMinor);
-        }
-
         String latestChargeId = paymentIntent.getLatestCharge();
         if (latestChargeId == null || latestChargeId.isBlank()) {
-            return CapturedChargeAmounts.withoutFees(fallbackGrossAmountMinor);
+            return CapturedChargeAmounts.withoutFees(fallbackGrossAmountMinor, paymentIntent.getCurrency());
         }
 
         RequestOptions options = buildReadRequestOptions();
@@ -260,19 +263,66 @@ public class StripeClient {
             balanceTransaction = BalanceTransaction.retrieve(charge.getBalanceTransaction(), options);
         }
         if (balanceTransaction == null) {
-            return CapturedChargeAmounts.withoutFees(fallbackGrossAmountMinor);
+            return CapturedChargeAmounts.withoutFees(fallbackGrossAmountMinor, paymentIntent.getCurrency());
         }
 
         long gross = balanceTransaction.getAmount() != null ? balanceTransaction.getAmount() : fallbackGrossAmountMinor;
         long fees = balanceTransaction.getFee() != null ? balanceTransaction.getFee() : 0L;
         long net = balanceTransaction.getNet() != null ? balanceTransaction.getNet() : gross - fees;
-        return new CapturedChargeAmounts(gross, fees, net);
+        return new CapturedChargeAmounts(gross, fees, net, balanceTransaction.getCurrency());
     }
 
-    public record CapturedChargeAmounts(long grossAmountMinor, long feeAmountMinor, long netAmountMinor) {
-        public static CapturedChargeAmounts withoutFees(long grossAmountMinor) {
-            return new CapturedChargeAmounts(grossAmountMinor, 0L, grossAmountMinor);
+    /** Amounts are in the currency of the Stripe account, which can differ from what the donor paid in. */
+    public record CapturedChargeAmounts(long grossAmountMinor, long feeAmountMinor, long netAmountMinor, String currency) {
+        public static CapturedChargeAmounts withoutFees(long grossAmountMinor, String currency) {
+            return new CapturedChargeAmounts(grossAmountMinor, 0L, grossAmountMinor, currency);
         }
+    }
+
+    /**
+     * Lists every movement of money that followed the capture: refunds, refunds that failed and came back,
+     * and disputes lost or won. Reading them all makes the order in which webhooks arrive irrelevant.
+     */
+    public List<PaymentReversal> retrieveReversals(String paymentIntentId) throws StripeException {
+        RequestOptions options = buildReadRequestOptions();
+        List<PaymentReversal> reversals = new ArrayList<>();
+        var refunds = Refund.list(RefundListParams.builder()
+                .setPaymentIntent(paymentIntentId)
+                .addExpand("data.balance_transaction")
+                .addExpand("data.failure_balance_transaction")
+                .build(), options);
+        for (Refund refund : refunds.autoPagingIterable()) {
+            addReversal(reversals, refund.getBalanceTransactionObject(), refund.getAmount());
+            addReversal(reversals, refund.getFailureBalanceTransactionObject(), refund.getAmount());
+        }
+        var disputes = Dispute.list(DisputeListParams.builder().setPaymentIntent(paymentIntentId).build(), options);
+        for (Dispute dispute : disputes.autoPagingIterable()) {
+            for (BalanceTransaction movement : dispute.getBalanceTransactions()) {
+                addReversal(reversals, movement, dispute.getAmount());
+            }
+        }
+        return reversals;
+    }
+
+    private void addReversal(List<PaymentReversal> reversals, BalanceTransaction movement, long paidAmountMinor) {
+        if (movement == null) {
+            return; // Still pending: no money has moved.
+        }
+        reversals.add(new PaymentReversal(
+                movement.getId(),
+                movement.getAmount(),
+                movement.getFee() != null ? movement.getFee() : 0L,
+                movement.getCurrency(),
+                Long.signum(movement.getAmount()) * paidAmountMinor,
+                Instant.ofEpochSecond(movement.getCreated())));
+    }
+
+    /**
+     * Amounts are negative when money leaves the account. {@code paidAmountMinor} is the same movement
+     * in the currency the donor paid in.
+     */
+    public record PaymentReversal(String id, long amountMinor, long feeMinor, String currency,
+                                  long paidAmountMinor, Instant occurredAt) {
     }
 
     private RequestOptions buildRequestOptions(String idempotencyKey) {

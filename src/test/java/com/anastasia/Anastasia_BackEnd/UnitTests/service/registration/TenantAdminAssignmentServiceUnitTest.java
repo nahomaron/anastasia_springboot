@@ -23,6 +23,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -57,5 +58,28 @@ class TenantAdminAssignmentServiceUnitTest {
         assertThat(user.getTenantId()).isEqualTo(otherTenantId);
         assertThat(invite.getStatus()).isEqualTo(MembershipStatus.INVITED);
         verify(assignmentRepository, never()).save(any());
+    }
+
+    @Test
+    void onlyTheInvitedPersonCanAcceptWhenTheyAreNotInTheTenantYet() {
+        UUID tenantId = UUID.randomUUID();
+        UserEntity user = UserEntity.builder().uuid(UUID.randomUUID()).build();
+        TenantAdminAssignmentEntity invite = TenantAdminAssignmentEntity.builder()
+                .tenant(TenantEntity.builder().id(tenantId).build())
+                .userId(user.getUuid())
+                .role(TenantRole.COMMITTEE)
+                .status(MembershipStatus.INVITED)
+                .build();
+        when(assignmentRepository.findByTenant_IdAndUserId(tenantId, user.getUuid())).thenReturn(Optional.of(invite));
+        when(userRepository.findById(user.getUuid())).thenReturn(Optional.of(user));
+
+        assertThatThrownBy(() -> service.activateMembership(tenantId, user.getUuid(), UUID.randomUUID()))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(user.getTenantId()).isNull();
+
+        lenient().when(assignmentRepository.save(invite)).thenReturn(invite);
+        service.activateMembership(tenantId, user.getUuid(), user.getUuid());
+        assertThat(user.getTenantId()).isEqualTo(tenantId);
+        assertThat(invite.getStatus()).isEqualTo(MembershipStatus.ACTIVE);
     }
 }

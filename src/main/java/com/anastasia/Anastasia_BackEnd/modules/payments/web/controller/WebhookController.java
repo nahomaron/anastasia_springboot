@@ -1,6 +1,6 @@
 package com.anastasia.Anastasia_BackEnd.modules.payments.web.controller;
 
-import com.anastasia.Anastasia_BackEnd.modules.payments.application.usecase.HandleRefundWebhookUseCase;
+import com.anastasia.Anastasia_BackEnd.modules.payments.application.usecase.RecordPaymentReversalsUseCase;
 import com.anastasia.Anastasia_BackEnd.modules.payments.application.usecase.HandleSubscriptionWebhookUseCase;
 import com.anastasia.Anastasia_BackEnd.modules.payments.application.usecase.HandleWebhookEventUseCase;
 import com.anastasia.Anastasia_BackEnd.modules.payments.application.usecase.RecordRecurringGiftUseCase;
@@ -10,9 +10,11 @@ import com.anastasia.Anastasia_BackEnd.modules.registration.service.onboarding.T
 import com.anastasia.Anastasia_BackEnd.modules.payments.stripe.StripeWebhookVerifier;
 import com.stripe.exception.StripeException;
 import com.stripe.model.Charge;
+import com.stripe.model.Dispute;
 import com.stripe.model.Event;
 import com.stripe.model.Invoice;
 import com.stripe.model.PaymentIntent;
+import com.stripe.model.Refund;
 import com.stripe.model.StripeObject;
 import com.stripe.model.Subscription;
 import com.stripe.model.checkout.Session;
@@ -39,7 +41,7 @@ public class WebhookController {
     private final HandleWebhookEventUseCase paymentHandler;
     private final HandleSubscriptionWebhookUseCase subscriptionHandler;
     private final RecordRecurringGiftUseCase recurringGiftRecorder;
-    private final HandleRefundWebhookUseCase refundHandler;
+    private final RecordPaymentReversalsUseCase reversalRecorder;
     private final OnboardingStripeWebhookService onboardingStripeWebhookService;
     private final TenantSubscriptionStripeWebhookService tenantSubscriptionStripeWebhookService;
     private final StripeClient stripeClient;
@@ -58,6 +60,8 @@ public class WebhookController {
                 case "checkout.session.completed" -> handleCheckoutCompleted(event, payload, sigHeader);
                 case "payment_intent.succeeded" -> handlePaymentSucceeded(event);
                 case "charge.refunded" -> handleChargeRefunded(event);
+                case "refund.updated", "refund.failed" -> handleRefundChanged(event);
+                case "charge.dispute.funds_withdrawn", "charge.dispute.funds_reinstated" -> handleDisputeFundsMoved(event);
                 case "customer.subscription.created" -> handleSubscriptionCreated(event, payload, sigHeader);
                 case "customer.subscription.deleted" -> handleSubscriptionCanceled(event, payload, sigHeader);
                 case "customer.subscription.updated" -> handleSubscriptionUpdated(event, payload, sigHeader);
@@ -163,7 +167,7 @@ public class WebhookController {
                     amounts.grossAmountMinor(),
                     amounts.feeAmountMinor(),
                     amounts.netAmountMinor(),
-                    paymentIntent.getCurrency(),
+                    amounts.currency(),
                     event.getId(),
                     event.getType(),
                     event.getCreated() != null ? Instant.ofEpochSecond(event.getCreated()) : Instant.now()
@@ -177,7 +181,7 @@ public class WebhookController {
         } catch (StripeException | IllegalStateException ex) {
             log.warn("Unable to retrieve Stripe balance transaction fees for paymentIntent={}: {}",
                     paymentIntent.getId(), ex.getMessage());
-            return StripeClient.CapturedChargeAmounts.withoutFees(fallbackGross);
+            return StripeClient.CapturedChargeAmounts.withoutFees(fallbackGross, paymentIntent.getCurrency());
         }
     }
 
@@ -298,7 +302,26 @@ public class WebhookController {
         if (charge == null) {
             return;
         }
-        refundHandler.handleRefunded(charge, event.getId(), event.getType(),
+        boolean ours = charge.getMetadata() != null && charge.getMetadata().containsKey("paymentId");
+        syncReversals(event, charge.getPaymentIntent(), ours);
+    }
+
+    private void handleRefundChanged(Event event) {
+        Refund refund = deserializeStripeObject(event, Refund.class, event.getType());
+        if (refund != null) {
+            syncReversals(event, refund.getPaymentIntent(), false);
+        }
+    }
+
+    private void handleDisputeFundsMoved(Event event) {
+        Dispute dispute = deserializeStripeObject(event, Dispute.class, event.getType());
+        if (dispute != null) {
+            syncReversals(event, dispute.getPaymentIntent(), false);
+        }
+    }
+
+    private void syncReversals(Event event, String paymentIntentId, boolean ours) {
+        reversalRecorder.syncWithStripe(paymentIntentId, ours, event.getId(), event.getType(),
                 event.getCreated() != null ? Instant.ofEpochSecond(event.getCreated()) : Instant.now());
     }
 

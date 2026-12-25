@@ -164,17 +164,19 @@ public class PaymentIntent {
         this.failedAt = now;
     }
 
-    /** A partly refunded payment stays captured; the refunded amount is the total so far. */
-    public void recordRefund(long totalRefundedMinor, String currency, boolean fullyRefunded, Instant occurredAt) {
-        Instant effectiveAt = occurredAt != null ? occurredAt : Instant.now();
-        if (fullyRefunded) {
-            transitionTo(PaymentStatus.REFUNDED, null, effectiveAt);
+    /**
+     * Records how much of the captured amount has gone back so far, in the captured currency.
+     * A partly returned payment stays captured, and so does one whose refund failed.
+     */
+    public void recordReturnedAmount(long returnedMinor, String currency, boolean fullyReturned, Instant occurredAt) {
+        PaymentStatus next = fullyReturned ? PaymentStatus.REFUNDED : PaymentStatus.CAPTURED;
+        if (status != next) {
+            transitionTo(next, null, occurredAt);
         }
-        this.refundedAmountMinor = totalRefundedMinor;
-        if (currency != null && !currency.isBlank()) {
-            this.refundedCurrency = currency;
-        }
-        this.refundedAt = effectiveAt;
+        this.refundedAmountMinor = returnedMinor;
+        this.refundedCurrency = currency;
+        this.refundedAt = returnedMinor > 0 ? occurredAt : null;
+        touch();
     }
 
     public void recordProviderEvent(String eventId, String eventType, Instant receivedAt) {

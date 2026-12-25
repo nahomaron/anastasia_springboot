@@ -58,7 +58,7 @@ public interface PaymentIntentRepository extends JpaRepository<PaymentIntent, UU
     );
 
     @Query("""
-    SELECT new map(p.fundId as fundId, SUM(p.amount.amount - COALESCE(p.refundedAmountMinor, 0)) as total)
+    SELECT new map(p.fundId as fundId, SUM(COALESCE(p.capturedGrossAmountMinor, p.amount.amount) - COALESCE(p.refundedAmountMinor, 0)) as total)
     FROM PaymentIntent p
     WHERE p.tenantId = :tenantId AND p.status = com.anastasia.Anastasia_BackEnd.modules.payments.domain.model.PaymentStatus.CAPTURED
     GROUP BY p.fundId
