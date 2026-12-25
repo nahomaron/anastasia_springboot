@@ -81,6 +81,7 @@ class AuthAndUserServicesIT extends ServiceIntegrationTestBase {
                 .fullName("Auth Integration User")
                 .email("auth+" + UUID.randomUUID() + "@example.com")
                 .password(TestDataUtil.TEST_PASSWORD)
+                .affiliatedTenant(tenant)
                 .build();
 
         authService.createUser(pendingUser);

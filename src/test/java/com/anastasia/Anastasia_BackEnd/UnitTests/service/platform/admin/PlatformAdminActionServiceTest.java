@@ -11,6 +11,7 @@ import com.anastasia.Anastasia_BackEnd.modules.registration.model.tenant.TenantS
 import com.anastasia.Anastasia_BackEnd.modules.registration.model.tenant.TenantSubscriptionEventEntity;
 import com.anastasia.Anastasia_BackEnd.modules.registration.model.tenant.TenantSubscriptionEventType;
 import com.anastasia.Anastasia_BackEnd.modules.registration.repository.PriestRepository;
+import com.anastasia.Anastasia_BackEnd.modules.registration.service.PriestAccessService;
 import com.anastasia.Anastasia_BackEnd.modules.registration.repository.TenantRepository;
 import com.anastasia.Anastasia_BackEnd.modules.registration.repository.TenantSubscriptionEventRepository;
 import com.anastasia.Anastasia_BackEnd.modules.registration.service.SubscriptionService;
@@ -44,6 +45,7 @@ class PlatformAdminActionServiceTest {
     @Mock private SubscriptionService subscriptionService;
     @Mock private PriestRepository priestRepository;
     @Mock private PlatformSupportAccessService supportAccessService;
+    @Mock private PriestAccessService priestAccessService;
 
     @InjectMocks private PlatformAdminActionService actionService;
 
@@ -115,6 +117,7 @@ class PlatformAdminActionServiceTest {
         actionService.assignPriest(priestId, tenantId, UUID.randomUUID());
 
         verify(priestRepository).save(priest);
+        verify(priestAccessService).grantTo(priest, tenant);
         assertThat(priest.getTenant()).isEqualTo(tenant);
         assertThat(priest.isActive()).isTrue();
         assertThat(tenant.getUpdatedBy()).isNotNull();

@@ -42,6 +42,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -285,11 +286,14 @@ public class ChildServiceImpl implements ChildService{
 
             Optional.ofNullable(request.getChurchNumber()).ifPresent(churchNumber -> {
                 ChurchEntity church = resolveChurch(normalizeChurchNumber(churchNumber));
+                if (!churchTenantMatches(church, memberEntity.getTenantId())) {
+                    throw new IllegalStateException(messageService.get(
+                            "registration.churchChange.needsTransfer",
+                            "Changing church needs a transfer that both churches approve."
+                    ));
+                }
                 memberEntity.setChurchNumber(church.getChurchNumber());
                 memberEntity.setChurch(church);
-                if (church.getTenant() != null) {
-                    memberEntity.setTenantId(church.getTenant().getId());
-                }
             });
             Optional.ofNullable(request.getTitle()).ifPresent(memberEntity::setTitle);
             Optional.ofNullable(request.getFirstName()).ifPresent(memberEntity::setFirstName);
@@ -538,6 +542,10 @@ public class ChildServiceImpl implements ChildService{
                 .filter(priest -> priest.getChurch() != null)
                 .filter(priest -> church.getChurchId().equals(priest.getChurch().getChurchId()))
                 .orElse(null);
+    }
+
+    private boolean churchTenantMatches(ChurchEntity church, UUID tenantId) {
+        return church.getTenant() != null && Objects.equals(church.getTenant().getId(), tenantId);
     }
 
     private ChurchEntity resolveChurch(String churchNumber) {

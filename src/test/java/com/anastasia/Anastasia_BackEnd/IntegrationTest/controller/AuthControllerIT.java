@@ -106,7 +106,7 @@ public class AuthControllerIT extends PostgresTestContainer {
     }
 
     @Test
-    public void signingUpThroughAnInvitationLinkJoinsTheInvitingChurch() throws Exception {
+    public void namingAChurchInTheRequestDoesNotJoinIt() throws Exception {
         TenantEntity tenant = TestDataUtil.createTestTenantEntity();
         tenant.setSlug("tenant-" + UUID.randomUUID());
         tenant.setOwnerEmail("owner." + UUID.randomUUID() + "@example.com");
@@ -120,7 +120,7 @@ public class AuthControllerIT extends PostgresTestContainer {
                         .content(objectMapper.writeValueAsString(invited)))
                 .andExpect(status().isCreated());
 
-        assertThat(userRepository.findByEmail(invited.getEmail()).orElseThrow().getTenantId()).isEqualTo(tenantId);
+        assertThat(userRepository.findByEmail(invited.getEmail()).orElseThrow().getTenantId()).isNull();
     }
 
     @Test

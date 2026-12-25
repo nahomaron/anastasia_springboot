@@ -100,6 +100,7 @@ class MemberControllerIT extends PostgresTestContainer {
                 permissionRepository
         );
 
+        user.assignTenant(tenant);
         authService.createUser(user);
 
         // Capture the token passed to emailService
