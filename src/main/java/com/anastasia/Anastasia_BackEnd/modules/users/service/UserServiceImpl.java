@@ -17,7 +17,6 @@ import com.anastasia.Anastasia_BackEnd.modules.registration.model.member.adult.M
 import com.anastasia.Anastasia_BackEnd.modules.registration.model.tenant.MemberTransferRequestEntity;
 import com.anastasia.Anastasia_BackEnd.modules.registration.mappers.UsersMapper;
 import com.anastasia.Anastasia_BackEnd.modules.registration.repository.ChurchRepository;
-import com.anastasia.Anastasia_BackEnd.modules.registration.repository.TenantRepository;
 import com.anastasia.Anastasia_BackEnd.modules.registration.service.MemberTransferService;
 import com.anastasia.Anastasia_BackEnd.modules.registration.service.card.MembershipCardService;
 import com.anastasia.Anastasia_BackEnd.core.auth.dto.ChangePasswordRequest;
@@ -114,7 +113,6 @@ public class UserServiceImpl implements UserService {
     private final RoleRepository roleRepository;
     private final ImageAssetRepository imageAssetRepository;
     private final ChildRepository childRepository;
-    private final TenantRepository tenantRepository;
     private final MemberTransferService memberTransferService;
     private final MembershipCardService membershipCardService;
     private final AuthService authService;
