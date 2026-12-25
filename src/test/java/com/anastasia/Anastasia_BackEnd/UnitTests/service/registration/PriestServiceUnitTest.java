@@ -1,5 +1,6 @@
 package com.anastasia.Anastasia_BackEnd.UnitTests.service.registration;
 
+import com.anastasia.Anastasia_BackEnd.common.security.TenantAccessGuard;
 import com.anastasia.Anastasia_BackEnd.common.i18n.LocalizedMessageService;
 import com.anastasia.Anastasia_BackEnd.modules.registration.mappers.PriestMapper;
 import com.anastasia.Anastasia_BackEnd.modules.registration.model.church.ChurchEntity;
@@ -51,6 +52,7 @@ public class PriestServiceUnitTest {
     @Mock private RoleRepository roleRepository;
     @Mock private SecurityUtils securityUtils;
     @Mock private LocalizedMessageService messageService;
+    @Mock private TenantAccessGuard tenantAccessGuard;
 
 
     @InjectMocks
@@ -63,6 +65,8 @@ public class PriestServiceUnitTest {
 
     @BeforeEach
     void setup() {
+        lenient().when(tenantAccessGuard.canView(any())).thenReturn(true);
+        lenient().when(tenantAccessGuard.canManage(any())).thenReturn(true);
         priestRole = Role.builder()
                 .roleName(RoleType.PRIEST.name())
                 .build();
@@ -155,8 +159,10 @@ public class PriestServiceUnitTest {
 
     @Test
     void testDeletePriest() {
+        PriestEntity priest = new PriestEntity();
+        when(priestRepository.findById(1L)).thenReturn(Optional.of(priest));
         priestService.deletePriest(1L);
-        verify(priestRepository).deleteById(1L);
+        verify(priestRepository).delete(priest);
     }
 
     @Test

@@ -469,7 +469,7 @@ public class TransactionServiceImpl implements TransactionService {
         int scale = 2;
         if (currencyCode != null && !currencyCode.isBlank()) {
             try {
-                scale = Currency.getInstance(currencyCode).getDefaultFractionDigits();
+                scale = Currency.getInstance(currencyCode.trim().toUpperCase(java.util.Locale.ROOT)).getDefaultFractionDigits();
             } catch (IllegalArgumentException ex) {
                 log.warn("Unknown currency code '{}' while converting payment amounts. Falling back to 2 decimals.",
                         currencyCode);

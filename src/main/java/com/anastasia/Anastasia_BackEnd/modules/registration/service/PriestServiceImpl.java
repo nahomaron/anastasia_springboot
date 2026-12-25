@@ -1,6 +1,7 @@
 package com.anastasia.Anastasia_BackEnd.modules.registration.service;
 
 import com.anastasia.Anastasia_BackEnd.common.i18n.LocalizedMessageService;
+import com.anastasia.Anastasia_BackEnd.common.security.TenantAccessGuard;
 import com.anastasia.Anastasia_BackEnd.modules.registration.common.Address;
 import com.anastasia.Anastasia_BackEnd.modules.registration.mappers.PriestMapper;
 import com.anastasia.Anastasia_BackEnd.modules.registration.model.imageasset.ImageAssetEntity;
@@ -40,6 +41,7 @@ import java.util.List;
 import java.util.HashSet;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 @Service
@@ -56,6 +58,7 @@ public class PriestServiceImpl implements PriestService{
     private final RoleRepository roleRepository;
     private final SecurityUtils securityUtils;
     private final LocalizedMessageService messageService;
+    private final TenantAccessGuard tenantAccessGuard;
 
     @Override
     public PriestEntity convertToEntity(PriestDTO priestDTO) {
@@ -236,7 +239,10 @@ public class PriestServiceImpl implements PriestService{
     @Override
     @Transactional(readOnly = true)
     public Page<PriestResponse> findAllPriests(Pageable pageable) {
-        return priestRepository.findAll(pageable)
+        Page<PriestEntity> priests = tenantAccessGuard.canViewAllTenants()
+                ? priestRepository.findAll(pageable)
+                : priestRepository.findAllByTenantId(tenantAccessGuard.currentTenantId(), pageable);
+        return priests
                 .map(priestMapper::priestEntityToResponse);
     }
 
@@ -245,6 +251,7 @@ public class PriestServiceImpl implements PriestService{
     @Transactional(readOnly = true)
     public Optional<PriestResponse> findPriestById(Long priestId) {
         return priestRepository.findById(priestId)
+                .filter(priest -> tenantAccessGuard.canView(tenantIdOf(priest)))
                 .map(priestMapper::priestEntityToResponse);
     }
 
@@ -254,7 +261,7 @@ public class PriestServiceImpl implements PriestService{
     public List<PriestResponse> findPriestsByChurchId(Long churchId) {
         return priestRepository.findByChurch_ChurchId(churchId)
                 .stream()
-                .map(priestMapper::priestEntityToResponse)
+                .map(this::toDirectoryResponse)
                 .toList();
     }
 
@@ -263,7 +270,7 @@ public class PriestServiceImpl implements PriestService{
     public List<PriestResponse> findActivePriestsByChurchId(Long churchId) {
         return priestRepository.findByChurch_ChurchIdAndStatus(churchId, PriestStatus.ACTIVE)
                 .stream()
-                .map(priestMapper::priestEntityToResponse)
+                .map(this::toDirectoryResponse)
                 .toList();
     }
 
@@ -279,7 +286,9 @@ public class PriestServiceImpl implements PriestService{
     @Override
     public PriestResponse updatePriestDetails(Long priestId, PriestEntity priestEntity, Boolean isActive) {
 
-        return priestRepository.findById(priestId).map(foundPriest -> {
+        return priestRepository.findById(priestId)
+                .filter(priest -> tenantAccessGuard.canManage(tenantIdOf(priest)))
+                .map(foundPriest -> {
             Optional.ofNullable(priestEntity.getChurch()).ifPresent(foundPriest::setChurch);
             Optional.ofNullable(priestEntity.getAvatar())
                     .map(avatar -> enrichAvatar(avatar, foundPriest.getUser()))
@@ -376,7 +385,44 @@ public class PriestServiceImpl implements PriestService{
 //    )
     @Override
     public void deletePriest(Long priestId) {
-        priestRepository.deleteById(priestId);
+        PriestEntity priest = priestRepository.findById(priestId)
+                .filter(found -> tenantAccessGuard.canManage(tenantIdOf(found)))
+                .orElseThrow(() -> new EntityNotFoundException("Priest not found"));
+        priestRepository.delete(priest);
+    }
+
+    private UUID tenantIdOf(PriestEntity priest) {
+        if (priest.getChurch() != null && priest.getChurch().getTenant() != null) {
+            return priest.getChurch().getTenant().getId();
+        }
+        return priest.getTenant() != null ? priest.getTenant().getId() : null;
+    }
+
+    /**
+     * People registering with a church pick their priest from this list, so any signed-in user may
+     * read it. Contact, identity-card and birth details are only for those who may view priest records.
+     */
+    private PriestResponse toDirectoryResponse(PriestEntity priest) {
+        PriestResponse full = priestMapper.priestEntityToResponse(priest);
+        boolean mayViewRecord = tenantAccessGuard.canViewAllTenants()
+                || (tenantAccessGuard.canView(tenantIdOf(priest))
+                && tenantAccessGuard.hasAnyAuthority("VIEW_PRIESTS", "MANAGE_PRIESTS"));
+        if (mayViewRecord) {
+            return full;
+        }
+        return PriestResponse.builder()
+                .id(full.getId())
+                .priestNumber(full.getPriestNumber())
+                .churchNumber(full.getChurchNumber())
+                .status(full.getStatus())
+                .avatar(full.getAvatar())
+                .prefixes(full.getPrefixes())
+                .firstName(full.getFirstName())
+                .fatherName(full.getFatherName())
+                .grandFatherName(full.getGrandFatherName())
+                .languages(full.getLanguages())
+                .isActive(full.isActive())
+                .build();
     }
 
     private String generateUniquePriestNumber(int length) {

@@ -226,4 +226,5 @@ cache:
 
 outbox:
   relay:
-    enabled: false
+    # Delivers payment events to accounting and email. Works with or without Kafka.
+    enabled: ${OUTBOX_RELAY_ENABLED:true}

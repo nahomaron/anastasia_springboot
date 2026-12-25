@@ -116,6 +116,7 @@ class RegistrationServicesIT extends ServiceIntegrationTestBase {
         var updatedDto = TestDataUtil.createTestChurchDTO_B();
         var updatedEntity = churchService.convertToEntity(updatedDto);
 
+        authenticate(persistUser("admin+" + UUID.randomUUID() + "@example.com", fetchRole(RoleType.PRIMARY_ADMIN)));
         churchService.updateChurch(church.getChurchId(), updatedEntity);
 
         var reloaded = churchRepository.findById(church.getChurchId())
@@ -227,6 +228,7 @@ class RegistrationServicesIT extends ServiceIntegrationTestBase {
                 .churchEmail("updated-priest@church.org")
                 .build();
 
+        authenticate(persistUser("admin+" + UUID.randomUUID() + "@example.com", fetchRole(RoleType.PRIMARY_ADMIN)));
         PriestResponse updated = priestService.updatePriestDetails(saved.getId(), patch, null);
         assertThat(updated.getPrefixes()).isEqualTo("Abune");
         assertThat(updated.getChurchEmail()).isEqualTo("updated-priest@church.org");

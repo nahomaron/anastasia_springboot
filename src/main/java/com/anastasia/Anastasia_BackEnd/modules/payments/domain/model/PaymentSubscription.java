@@ -22,8 +22,8 @@ import java.util.UUID;
 @NoArgsConstructor
 public class PaymentSubscription {
 
+    // Assigned when the object is created, because Stripe needs it before the row is saved.
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
     private UUID id;
 
     @Column(name = "tenant_id", nullable = false)
@@ -89,7 +89,7 @@ public class PaymentSubscription {
 
     @Version
     @Column(nullable = false)
-    private long version;
+    private Long version; // null until first saved, which is how a new row is recognised
 
     public static PaymentSubscription newPending(UUID tenantId,
                                                  PaymentPurpose purpose,

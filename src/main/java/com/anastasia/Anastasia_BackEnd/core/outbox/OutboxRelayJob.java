@@ -1,9 +1,7 @@
 package com.anastasia.Anastasia_BackEnd.core.outbox;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.anastasia.Anastasia_BackEnd.core.kafka.publisher.DomainEventPublisher;
 import com.anastasia.Anastasia_BackEnd.modules.payments.domain.events.PaymentEventType;
+import com.anastasia.Anastasia_BackEnd.modules.registration.model.member.adult.RegistrationEventType;
 import jakarta.persistence.*;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -16,7 +14,7 @@ import java.time.Instant;
 import java.util.List;
 
 /**
- * A scheduled job that relays unpublished outbox events to the Kafka publisher.
+ * A scheduled job that hands unpublished outbox events to the configured delivery.
  * It runs every second and processes events in batches.
  * It’s like a postman that looks into the “Outbox mailbox” every second and
  * sends any unsent messages.
@@ -27,8 +25,10 @@ import java.util.List;
 @ConditionalOnProperty(name = "outbox.relay.enabled", havingValue = "true", matchIfMissing = false)
 public class OutboxRelayJob {
     @PersistenceContext private EntityManager em;
-    private final DomainEventPublisher publisher;
-    private final ObjectMapper mapper;
+    /** Tells the database to skip rows that another server is already relaying. */
+    private static final int SKIP_LOCKED = -2;
+
+    private final OutboxEventDelivery delivery;
 
     @Scheduled(fixedDelay = 1000L)
     @Transactional
@@ -41,14 +41,14 @@ public class OutboxRelayJob {
                 .setParameter("failed", OutboxStatus.FAILED)
                 .setParameter("now", now)
                 .setMaxResults(100)
+                .setLockMode(LockModeType.PESSIMISTIC_WRITE)
+                .setHint("jakarta.persistence.lock.timeout", SKIP_LOCKED)
                 .getResultList();
 
         for (var e : batch) {
             try {
                 Instant attemptAt = Instant.now();
-                JsonNode payload = e.getPayload();
-                PaymentEventType type = PaymentEventType.valueOf(e.getType());
-                publisher.publish(type, e.getTenantId(), e.getAggregateId(), payload);
+                delivery.deliver(resolveType(e), e);
                 e.setAttemptCount(e.getAttemptCount() + 1);
                 e.setLastAttemptAt(attemptAt);
                 e.setPublishedAt(attemptAt);
@@ -72,6 +72,12 @@ public class OutboxRelayJob {
                 // leave as is; will retry next tick
             }
         }
+    }
+
+    private Enum<?> resolveType(OutboxEntity event) {
+        return RegistrationEventType.class.getSimpleName().equals(event.getAggregateType())
+                ? RegistrationEventType.valueOf(event.getType())
+                : PaymentEventType.valueOf(event.getType());
     }
 
     private long backoffSeconds(int attemptCount) {

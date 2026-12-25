@@ -2,6 +2,8 @@ package com.anastasia.Anastasia_BackEnd.core.kafka.publisher;
 
 import com.anastasia.Anastasia_BackEnd.core.kafka.support.KafkaTopicNameResolver;
 import com.anastasia.Anastasia_BackEnd.core.kafka.util.KafkaHeaderNames;
+import com.anastasia.Anastasia_BackEnd.core.outbox.OutboxEntity;
+import com.anastasia.Anastasia_BackEnd.core.outbox.OutboxEventDelivery;
 import com.anastasia.Anastasia_BackEnd.modules.payments.domain.events.PaymentEventType;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.nio.charset.StandardCharsets;
@@ -18,10 +20,15 @@ import org.springframework.stereotype.Component;
 @ConditionalOnProperty(name = "app.kafka.enabled", havingValue = "true", matchIfMissing = true)
 @RequiredArgsConstructor
 @Slf4j
-public class DomainEventPublisher {
+public class DomainEventPublisher implements OutboxEventDelivery {
 
     private final KafkaTemplate<String, Object> kafkaTemplate;
     private final KafkaTopicNameResolver topicNameResolver;
+
+    @Override
+    public void deliver(Enum<?> eventType, OutboxEntity event) {
+        publish(eventType, event.getTenantId(), event.getAggregateId(), event.getPayload());
+    }
 
     public void publish(Enum<?> eventType, UUID tenantId, String key, JsonNode payload) {
         String topic = topicNameResolver.resolve(eventType);

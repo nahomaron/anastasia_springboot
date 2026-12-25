@@ -4,6 +4,7 @@ import com.anastasia.Anastasia_BackEnd.TestDataUtil;
 import com.anastasia.Anastasia_BackEnd.common.auditing.AuditLogService;
 import com.anastasia.Anastasia_BackEnd.common.config.TenantContext;
 import com.anastasia.Anastasia_BackEnd.common.i18n.LocalizedMessageService;
+import com.anastasia.Anastasia_BackEnd.common.security.TenantAccessGuard;
 import com.anastasia.Anastasia_BackEnd.modules.registration.mappers.ChurchMapper;
 import com.anastasia.Anastasia_BackEnd.modules.registration.model.church.ChurchDTO;
 import com.anastasia.Anastasia_BackEnd.modules.registration.model.church.ChurchEntity;
@@ -41,6 +42,7 @@ class ChurchServiceUnitTest {
     @Mock private SecurityUtils securityUtils;
     @Mock private LocalizedMessageService messageService;
     @Mock private AuditLogService auditLogService;
+    @Mock private TenantAccessGuard tenantAccessGuard;
 
     @InjectMocks
     private ChurchServiceImpl churchService;
@@ -52,6 +54,8 @@ class ChurchServiceUnitTest {
     void setUp() {
         tenant = TestDataUtil.createTestTenantEntity();
         church = TestDataUtil.createTestChurchEntity(tenant);
+        lenient().when(tenantAccessGuard.canView(any())).thenReturn(true);
+        lenient().when(tenantAccessGuard.canManage(any())).thenReturn(true);
         lenient().when(messageService.get(eq("church.notFound"), anyString())).thenReturn("Church Not Found");
         lenient().when(messageService.get(eq("tenant.context.missing"), anyString())).thenReturn("Tenant ID is not set in the context");
         lenient().when(messageService.get(eq("tenant.invalid"), anyString())).thenReturn("No valid tenant found");
