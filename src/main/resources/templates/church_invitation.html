@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<body>
+<th:block th:replace="~{email/layouts/base :: emailLayout('You are invited', 'Join your church on Anastasia', ~{::bodyContent})}">
+    <th:block th:fragment="bodyContent">
+        <h1 class="text-main"
+            style="margin:0 0 12px 0; font-size:22px; font-family: sans-serif; color:#0F172A;">
+            You are invited
+        </h1>
+
+        <p class="text-sub"
+           style="margin:0 0 24px 0; font-size:15px; line-height:24px; font-family: sans-serif; color:#334155;">
+           <span th:text="${church_name}" style="font-weight: bold;">Your church</span> invites you to join it on Anastasia.
+        </p>
+
+        <div style="margin-bottom: 24px;">
+            <th:block th:replace="~{email/components/button :: button(${action_url}, ${action_label}, 'primary')}"></th:block>
+        </div>
+
+        <th:block th:replace="~{email/components/plainLink :: plainLink(${action_url})}"></th:block>
+
+        <p class="email-note" style="margin: 32px 0 0 0; font-size: 12px; color: #94a3b8;">
+            If you don't know this church, you can safely ignore this email.
+        </p>
+    </th:block>
+</th:block>
+</body>
+</html>

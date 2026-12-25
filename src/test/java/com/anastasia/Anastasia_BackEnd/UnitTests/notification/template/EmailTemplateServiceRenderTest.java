@@ -23,6 +23,8 @@ class EmailTemplateServiceRenderTest {
 
     private EmailTemplateService emailTemplateService;
 
+    private TemplateService templateService;
+
     @BeforeEach
     void setUp() {
         SpringTemplateEngine engine = new SpringTemplateEngine();
@@ -40,7 +42,7 @@ class EmailTemplateServiceRenderTest {
         Mockito.when(templateResolver.resolve(Mockito.anyString()))
                 .thenAnswer(invocation -> TemplateResolution.classpath(invocation.getArgument(0)));
 
-        TemplateService templateService = new TemplateService(templateResolver, new TemplateRenderer(engine));
+        templateService = new TemplateService(templateResolver, new TemplateRenderer(engine));
 
         ResourceBundleMessageSource messageSource = new ResourceBundleMessageSource();
         messageSource.setBasenames("messages");
@@ -60,6 +62,17 @@ class EmailTemplateServiceRenderTest {
                 "https://app.anastasia.com/help",
                 "en-US"
         );
+    }
+
+    @Test
+    void invitationShowsTheChurchAndTheLink() {
+        String html = templateService.renderTemplate("church_invitation", Map.of(
+                "church_name", "Saint Mary",
+                "action_url", "https://app.example.com/auth/register?tenantId=1",
+                "action_label", "Create your account"));
+
+        assertThat(html).contains("Saint Mary", "https://app.example.com/auth/register?tenantId=1", "Create your account")
+                .doesNotContain("th:text");
     }
 
     @Test
