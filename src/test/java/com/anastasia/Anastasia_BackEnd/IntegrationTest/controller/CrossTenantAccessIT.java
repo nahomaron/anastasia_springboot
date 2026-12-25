@@ -135,6 +135,18 @@ class CrossTenantAccessIT extends PostgresTestContainer {
     }
 
     @Test
+    void anEventListsItsManagers() throws Exception {
+        String path = "/api/v1/events/{eventId}/managers";
+        Endpoint managers = new Endpoint(HttpMethod.GET, path, resolve(path, new TreeSet<>()));
+        jdbc.update("insert into event_managers (event_id, user_id, role) values (?, ?, 'ORGANIZER')",
+                otherIds.get("eventId"), insider.getUserUuid());
+
+        MockHttpServletResponse response = call(managers, insider, "");
+        assertThat(response.getStatus()).isEqualTo(200);
+        assertThat(response.getContentAsString()).contains(insider.getUserUuid().toString(), "ORGANIZER", "\"eventId\":" + otherIds.get("eventId"));
+    }
+
+    @Test
     void anotherChurchsMarriageCertificatesStayPrivate() throws Exception {
         String certificateNumber = jdbc.queryForObject("select certificate_number from marriage_certificates where id = ?",
                 String.class, otherIds.get("certificateId"));

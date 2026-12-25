@@ -23,7 +23,8 @@ public interface EventRepository extends JpaRepository<EventEntity, Long> {
                                                                                   Long churchId,
                                                                                   String title);
 
-    List<EventManagerEntity> findAllManagersByEventId(Long eventId);
+    @Query("select m from EventManagerEntity m join fetch m.event e join fetch m.user where e.eventId = :eventId")
+    List<EventManagerEntity> findAllManagersByEventId(@Param("eventId") Long eventId);
 
     @Query("""
         select distinct e
