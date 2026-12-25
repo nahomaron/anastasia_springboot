@@ -17,8 +17,8 @@ import java.util.UUID;
 @Getter @Setter
 @NoArgsConstructor
 public class PaymentIntent {
+    // Assigned when the object is created, because Stripe needs it before the row is saved.
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
     private UUID id;
 
     @Column(name = "tenant_id", nullable=false)
@@ -90,7 +90,7 @@ public class PaymentIntent {
 
     @Version
     @Column(nullable = false)
-    private long version;
+    private Long version; // null until first saved, which is how a new row is recognised
 
     // Factory method to create a new initiated PaymentIntent
     // Note: does not persist to DB
