@@ -309,6 +309,8 @@ public class PriestServiceImpl implements PriestService{
 
             if (!wasActive && foundPriest.getStatus() == PriestStatus.ACTIVE) {
                 priestAccessService.grantTo(foundPriest, PriestAccessService.tenantOf(foundPriest));
+            } else if (priestEntity.getStatus() != null && foundPriest.getStatus() != PriestStatus.ACTIVE) {
+                priestAccessService.revokeFrom(foundPriest);
             }
             PriestEntity saved = priestRepository.save(foundPriest);
             return priestMapper.priestEntityToResponse(saved);
@@ -379,10 +381,12 @@ public class PriestServiceImpl implements PriestService{
 //            }
 //    )
     @Override
+    @Transactional
     public void deletePriest(Long priestId) {
         PriestEntity priest = priestRepository.findById(priestId)
                 .filter(found -> tenantAccessGuard.canManage(tenantIdOf(found)))
                 .orElseThrow(() -> new EntityNotFoundException("Priest not found"));
+        priestAccessService.revokeFrom(priest);
         priestRepository.delete(priest);
     }
 

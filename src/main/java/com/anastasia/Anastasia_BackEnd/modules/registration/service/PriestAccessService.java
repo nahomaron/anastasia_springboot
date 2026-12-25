@@ -13,7 +13,10 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-/** Gives an approved priest the priest role and a place in the church. Registering alone gives neither. */
+/**
+ * Gives an approved priest the priest role and a place in the church. Registering alone gives neither.
+ * The role ends when the priest is deactivated or removed.
+ */
 @Service
 @RequiredArgsConstructor
 public class PriestAccessService {
@@ -50,6 +53,21 @@ public class PriestAccessService {
         user.setUserType(UserType.PRIEST);
         user.setPriestNumber(priest.getPriestNumber());
         user.assignTenant(tenant);
+        userRepository.save(user);
+    }
+
+    @Transactional
+    public void revokeFrom(PriestEntity priest) {
+        UserEntity user = priest.getUser();
+        if (user == null) {
+            return;
+        }
+        user.getRoles().removeIf(role -> RoleType.PRIEST.name().equals(role.getRoleName()));
+        if (user.getUserType() == UserType.PRIEST) {
+            user.setUserType(user.getMembership() != null ? UserType.MEMBER : UserType.GUEST);
+        }
+        user.setPriestNumber(null);
+        roleRepository.findByRoleName(RoleType.USER.name()).ifPresent(user.getRoles()::add);
         userRepository.save(user);
     }
 }

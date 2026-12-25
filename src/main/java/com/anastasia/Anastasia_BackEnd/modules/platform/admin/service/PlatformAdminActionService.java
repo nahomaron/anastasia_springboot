@@ -115,6 +115,9 @@ public class PlatformAdminActionService {
         } else if (status == PriestStatus.INACTIVE) {
             priest.setActive(false);
         }
+        if (status != PriestStatus.ACTIVE) {
+            priestAccessService.revokeFrom(priest);
+        }
         priestRepository.save(priest);
     }
 }
