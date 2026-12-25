@@ -61,9 +61,11 @@ public class Account extends BaseEntity {
     @JoinColumn(name = "parent_account_id")
     private Account parentAccount;
 
+    @Builder.Default
     @OneToMany(mappedBy = "parentAccount")
     private List<Account> childAccounts = new ArrayList<>();
 
+    @Builder.Default
     @OneToMany(mappedBy = "account")
     private List<LedgerEntry> ledgerEntries = new ArrayList<>();
 }

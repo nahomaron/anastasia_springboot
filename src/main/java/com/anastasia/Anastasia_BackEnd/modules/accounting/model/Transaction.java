@@ -21,7 +21,10 @@ import java.util.UUID;
 @Table(name = "accounting_transactions", indexes = {
         @Index(name = "idx_transaction_tenant_id", columnList = "tenantId"),
         @Index(name = "idx_transaction_date", columnList = "date")
-})
+}, uniqueConstraints = @UniqueConstraint(
+        name = "uk_accounting_transaction_source",
+        columnNames = {"tenant_id", "source_system", "external_reference"}
+))
 @Getter
 @Setter
 @NoArgsConstructor
@@ -52,6 +55,7 @@ public class Transaction extends BaseEntity {
      * A transaction consists of multiple ledger entries (debits and credits).
      * The sum of debits MUST equal the sum of credits.
      */
+    @Builder.Default
     @OneToMany(mappedBy = "transaction", cascade = CascadeType.ALL, orphanRemoval = true)
     private List<LedgerEntry> ledgerEntries = new ArrayList<>();
 
