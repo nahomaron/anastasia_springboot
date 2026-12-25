@@ -1,5 +1,6 @@
 package com.anastasia.Anastasia_BackEnd.modules.users.service;
 
+import com.anastasia.Anastasia_BackEnd.common.config.PublicUrlUtils;
 import com.anastasia.Anastasia_BackEnd.common.config.TenantContext;
 import com.anastasia.Anastasia_BackEnd.common.i18n.LocalizedMessageService;
 import com.anastasia.Anastasia_BackEnd.common.i18n.LocalePreferenceService;
@@ -11,9 +12,11 @@ import com.anastasia.Anastasia_BackEnd.core.auth.token.TokenType;
 import com.anastasia.Anastasia_BackEnd.core.auth.service.AuthService;
 import com.anastasia.Anastasia_BackEnd.core.notification.channel.EmailNotificationService;
 import com.anastasia.Anastasia_BackEnd.core.notification.template.EmailTemplateName;
+import com.anastasia.Anastasia_BackEnd.modules.registration.model.church.ChurchEntity;
 import com.anastasia.Anastasia_BackEnd.modules.registration.model.member.adult.MemberStatus;
 import com.anastasia.Anastasia_BackEnd.modules.registration.model.tenant.MemberTransferRequestEntity;
 import com.anastasia.Anastasia_BackEnd.modules.registration.mappers.UsersMapper;
+import com.anastasia.Anastasia_BackEnd.modules.registration.repository.ChurchRepository;
 import com.anastasia.Anastasia_BackEnd.modules.registration.repository.TenantRepository;
 import com.anastasia.Anastasia_BackEnd.modules.registration.service.MemberTransferService;
 import com.anastasia.Anastasia_BackEnd.modules.registration.service.card.MembershipCardService;
@@ -65,6 +68,7 @@ import com.anastasia.Anastasia_BackEnd.modules.users.repository.UserProfileRepos
 import com.anastasia.Anastasia_BackEnd.modules.users.security.TotpUtils;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.CachePut;
 import org.springframework.cache.annotation.Cacheable;
@@ -124,6 +128,10 @@ public class UserServiceImpl implements UserService {
     private final LocalePreferenceService localePreferenceService;
     private final LocalizedMessageService messageService;
     private final TenantUserAccessPolicy accessPolicy;
+    private final ChurchRepository churchRepository;
+
+    @Value("${app.public.frontend-base-url:}")
+    private String frontendBaseUrl;
 
     private static final String BACKUP_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     private static final int BACKUP_CODES_COUNT = 10;
@@ -776,7 +784,7 @@ public class UserServiceImpl implements UserService {
                     throw new IllegalStateException(messageService.get("auth.activation.resendFailed", "Failed to resend activation email"));
                 }
             } else {
-                sendTenantInviteEmail(normalizedEmail);
+                sendTenantInviteEmail(normalizedEmail, true);
             }
             return TenantInviteResponse.builder()
                     .email(normalizedEmail)
@@ -793,7 +801,7 @@ public class UserServiceImpl implements UserService {
             ));
         }
 
-        sendTenantInviteEmail(normalizedEmail);
+        sendTenantInviteEmail(normalizedEmail, false);
         return TenantInviteResponse.builder()
                 .email(normalizedEmail)
                 .existingUser(false)
@@ -1194,22 +1202,22 @@ public class UserServiceImpl implements UserService {
         };
     }
 
-    private void sendTenantInviteEmail(String email) {
+    private void sendTenantInviteEmail(String email, boolean hasAccount) {
         UUID tenantId = requireTenantId();
-        String ownerName = tenantRepository.findById(tenantId)
-                .map(t -> t.getOwnerName())
+        String churchName = churchRepository.findByTenantId(tenantId)
+                .map(ChurchEntity::getChurchName)
                 .orElse("your church");
-
-        Map<String, Object> properties = new HashMap<>();
-        properties.put("username", "Member");
-        properties.put("message_content",
-                "You are invited to join " + ownerName + " on Anastasia. Complete your account registration at /auth/register.");
+        String frontend = PublicUrlUtils.normalizeBaseUrl(frontendBaseUrl, "app.public.frontend-base-url");
 
         emailNotificationService.sendEmail(
                 email,
-                "Anastasia membership invitation",
-                EmailTemplateName.NOTIFICATION,
-                properties,
+                "You are invited to join " + churchName + " on Anastasia",
+                EmailTemplateName.CHURCH_INVITATION,
+                Map.of(
+                        "church_name", churchName,
+                        // Registration joins the church named in the link.
+                        "action_url", frontend + (hasAccount ? "/auth/login" : "/auth/register?tenantId=" + tenantId),
+                        "action_label", hasAccount ? "Sign in" : "Create your account"),
                 tenantId
         );
     }

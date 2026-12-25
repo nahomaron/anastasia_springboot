@@ -3,11 +3,15 @@ package com.anastasia.Anastasia_BackEnd.UnitTests.service.auth;
 
 import com.anastasia.Anastasia_BackEnd.common.config.TenantContext;
 import com.anastasia.Anastasia_BackEnd.common.i18n.LocalizedMessageService;
+import com.anastasia.Anastasia_BackEnd.core.notification.channel.EmailNotificationService;
+import com.anastasia.Anastasia_BackEnd.core.notification.template.EmailTemplateName;
 import com.anastasia.Anastasia_BackEnd.modules.registration.mappers.UsersMapper;
 import com.anastasia.Anastasia_BackEnd.core.auth.dto.ChangePasswordRequest;
 import com.anastasia.Anastasia_BackEnd.core.auth.repository.TokenRepository;
 import com.anastasia.Anastasia_BackEnd.core.auth.role.AssignRolesRequest;
 import com.anastasia.Anastasia_BackEnd.core.auth.role.Role;
+import com.anastasia.Anastasia_BackEnd.modules.registration.model.church.ChurchEntity;
+import com.anastasia.Anastasia_BackEnd.modules.registration.repository.ChurchRepository;
 import com.anastasia.Anastasia_BackEnd.modules.users.model.UserPreferencesEntity;
 import com.anastasia.Anastasia_BackEnd.modules.users.model.UserDTO;
 import com.anastasia.Anastasia_BackEnd.modules.users.model.UserEntity;
@@ -37,6 +41,8 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
 import java.util.*;
+import org.springframework.test.util.ReflectionTestUtils;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -44,6 +50,12 @@ import static org.mockito.Mockito.*;
 
 public class UserServiceUnitTest {
     @Mock private UserRepository userRepository;
+
+    @Mock
+    private ChurchRepository churchRepository;
+
+    @Mock
+    private EmailNotificationService emailNotificationService;
     @Mock private UsersMapper usersMapper;
     @Mock private PasswordEncoder passwordEncoder;
     @Mock private RoleRepository roleRepository;
@@ -132,6 +144,23 @@ public class UserServiceUnitTest {
         assertEquals(sameTenantUser.getUuid(), result.getContent().getFirst().getUuid());
         verify(userRepository).findByAffiliatedTenantId(eq(tenantId), any(Pageable.class));
         verify(userRepository, never()).findAll(any(Pageable.class));
+    }
+
+    @Test
+    void inviteNamesTheChurchAndLinksToRegistrationThere() {
+        TenantContext.setTenantId(tenantId);
+        ReflectionTestUtils.setField(userService, "frontendBaseUrl", "https://app.example.com/");
+        when(churchRepository.findByTenantId(tenantId))
+                .thenReturn(Optional.of(ChurchEntity.builder().churchName("Saint Mary").build()));
+
+        userService.inviteUserToTenant("New.Person@example.com");
+
+        verify(emailNotificationService).sendEmail(
+                eq("new.person@example.com"), anyString(), eq(EmailTemplateName.CHURCH_INVITATION),
+                eq(Map.of("church_name", "Saint Mary",
+                        "action_url", "https://app.example.com/auth/register?tenantId=" + tenantId,
+                        "action_label", "Create your account")),
+                eq(tenantId));
     }
 
     @Test

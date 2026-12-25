@@ -1,5 +1,9 @@
 package com.anastasia.Anastasia_BackEnd.IntegrationTest.controller;
 
+import com.anastasia.Anastasia_BackEnd.modules.registration.model.tenant.TenantEntity;
+import com.anastasia.Anastasia_BackEnd.modules.registration.repository.TenantRepository;
+import com.anastasia.Anastasia_BackEnd.core.auth.repository.UserRepository;
+import java.util.UUID;
 import com.anastasia.Anastasia_BackEnd.AnastasiaBackEndApplication;
 import com.anastasia.Anastasia_BackEnd.TestDataUtil;
 import com.anastasia.Anastasia_BackEnd.Api.config.PostgresTestContainer;
@@ -33,6 +37,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -59,6 +64,12 @@ public class AuthControllerIT extends PostgresTestContainer {
 
     @Autowired
     private TestDataSeeder testDataSeeder;
+
+    @Autowired
+    private TenantRepository tenantRepository;
+
+    @Autowired
+    private UserRepository userRepository;
 
     @MockitoBean
     private RateLimiterService rateLimiterService;
@@ -92,6 +103,24 @@ public class AuthControllerIT extends PostgresTestContainer {
         ).andExpect(
                 status().isCreated()
         );
+    }
+
+    @Test
+    public void signingUpThroughAnInvitationLinkJoinsTheInvitingChurch() throws Exception {
+        TenantEntity tenant = TestDataUtil.createTestTenantEntity();
+        tenant.setSlug("tenant-" + UUID.randomUUID());
+        tenant.setOwnerEmail("owner." + UUID.randomUUID() + "@example.com");
+        UUID tenantId = tenantRepository.save(tenant).getId();
+        UserDTO invited = TestDataUtil.createTestUserDTO();
+
+        mockMvc.perform(post("/api/v1/auth/sign-up")
+                        .with(csrf())
+                        .header("X-Tenant-Id", tenantId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(invited)))
+                .andExpect(status().isCreated());
+
+        assertThat(userRepository.findByEmail(invited.getEmail()).orElseThrow().getTenantId()).isEqualTo(tenantId);
     }
 
     @Test

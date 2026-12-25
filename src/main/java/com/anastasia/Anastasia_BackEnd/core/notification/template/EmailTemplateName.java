@@ -9,6 +9,7 @@ public enum EmailTemplateName {
     RESET_PASSWORD("reset_password"),
     WELCOME("welcome"),
     NOTIFICATION("notification"),
+    CHURCH_INVITATION("church_invitation"),
     PAYMENT_RECEIPT("payment_receipt"),
     SUBSCRIPTION_ACTIVATED("subscription_activated"),
     SUBSCRIPTION_CANCELED("subscription_canceled");
