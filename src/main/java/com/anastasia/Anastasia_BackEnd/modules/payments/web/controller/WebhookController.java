@@ -1,12 +1,15 @@
 package com.anastasia.Anastasia_BackEnd.modules.payments.web.controller;
 
+import com.anastasia.Anastasia_BackEnd.modules.payments.application.usecase.HandleRefundWebhookUseCase;
 import com.anastasia.Anastasia_BackEnd.modules.payments.application.usecase.HandleSubscriptionWebhookUseCase;
 import com.anastasia.Anastasia_BackEnd.modules.payments.application.usecase.HandleWebhookEventUseCase;
+import com.anastasia.Anastasia_BackEnd.modules.payments.application.usecase.RecordRecurringGiftUseCase;
 import com.anastasia.Anastasia_BackEnd.modules.payments.stripe.StripeClient;
 import com.anastasia.Anastasia_BackEnd.modules.registration.service.onboarding.OnboardingStripeWebhookService;
 import com.anastasia.Anastasia_BackEnd.modules.registration.service.onboarding.TenantSubscriptionStripeWebhookService;
 import com.anastasia.Anastasia_BackEnd.modules.payments.stripe.StripeWebhookVerifier;
 import com.stripe.exception.StripeException;
+import com.stripe.model.Charge;
 import com.stripe.model.Event;
 import com.stripe.model.Invoice;
 import com.stripe.model.PaymentIntent;
@@ -35,6 +38,8 @@ public class WebhookController {
     private final StripeWebhookVerifier verifier;
     private final HandleWebhookEventUseCase paymentHandler;
     private final HandleSubscriptionWebhookUseCase subscriptionHandler;
+    private final RecordRecurringGiftUseCase recurringGiftRecorder;
+    private final HandleRefundWebhookUseCase refundHandler;
     private final OnboardingStripeWebhookService onboardingStripeWebhookService;
     private final TenantSubscriptionStripeWebhookService tenantSubscriptionStripeWebhookService;
     private final StripeClient stripeClient;
@@ -52,6 +57,7 @@ public class WebhookController {
             switch (event.getType()) {
                 case "checkout.session.completed" -> handleCheckoutCompleted(event, payload, sigHeader);
                 case "payment_intent.succeeded" -> handlePaymentSucceeded(event);
+                case "charge.refunded" -> handleChargeRefunded(event);
                 case "customer.subscription.created" -> handleSubscriptionCreated(event, payload, sigHeader);
                 case "customer.subscription.deleted" -> handleSubscriptionCanceled(event, payload, sigHeader);
                 case "customer.subscription.updated" -> handleSubscriptionUpdated(event, payload, sigHeader);
@@ -265,11 +271,35 @@ public class WebhookController {
         }
         {
             Instant occurredAt = event.getCreated() != null ? Instant.ofEpochSecond(event.getCreated()) : Instant.now();
+            // Only a recurring gift carries this metadata; the other subscriptions are what a church pays for the app.
+            String giftSubscriptionId = subscriptionMetadata(invoice).get("subscriptionId");
+            if (giftSubscriptionId != null) {
+                recurringGiftRecorder.handleInvoicePaid(
+                        UUID.fromString(giftSubscriptionId), invoice, event.getId(), event.getType(), occurredAt);
+                return;
+            }
             if (onboardingStripeWebhookService.handleInvoicePaid(event.getId(), event.getType(), occurredAt, payload, sigHeader, invoice)) {
                 return;
             }
             tenantSubscriptionStripeWebhookService.handleInvoicePaid(event.getId(), occurredAt, payload, sigHeader, invoice);
         }
+    }
+
+    private Map<String, String> subscriptionMetadata(Invoice invoice) {
+        if (invoice.getParent() == null || invoice.getParent().getSubscriptionDetails() == null
+                || invoice.getParent().getSubscriptionDetails().getMetadata() == null) {
+            return Map.of();
+        }
+        return invoice.getParent().getSubscriptionDetails().getMetadata();
+    }
+
+    private void handleChargeRefunded(Event event) {
+        Charge charge = deserializeStripeObject(event, Charge.class, "charge.refunded");
+        if (charge == null) {
+            return;
+        }
+        refundHandler.handleRefunded(charge, event.getId(), event.getType(),
+                event.getCreated() != null ? Instant.ofEpochSecond(event.getCreated()) : Instant.now());
     }
 
     private <T extends StripeObject> T deserializeStripeObject(Event event, Class<T> type, String eventType) {

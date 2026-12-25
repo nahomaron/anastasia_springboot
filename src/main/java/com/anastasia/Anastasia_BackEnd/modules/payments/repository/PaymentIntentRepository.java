@@ -17,6 +17,8 @@ public interface PaymentIntentRepository extends JpaRepository<PaymentIntent, UU
     List<PaymentIntent> findByTenantId(UUID tenantId);
     Optional<PaymentIntent> findByTenantIdAndIdempotencyKey(UUID tenantId, String key);
 
+    Optional<PaymentIntent> findByProviderPaymentReference(String providerPaymentReference);
+
     // PaymentIntentRepository
     Page<PaymentIntent> findByTenantIdOrderByCreatedAtDesc(UUID tenantId, Pageable pageable);
     Optional<PaymentIntent> findByIdAndTenantId(UUID id, UUID tenantId);
@@ -30,7 +32,7 @@ public interface PaymentIntentRepository extends JpaRepository<PaymentIntent, UU
     );
 
     @Query("""
-    SELECT COALESCE(SUM(COALESCE(p.capturedGrossAmountMinor, p.amount.amount)), 0)
+    SELECT COALESCE(SUM(COALESCE(p.capturedGrossAmountMinor, p.amount.amount) - COALESCE(p.refundedAmountMinor, 0)), 0)
     FROM PaymentIntent p
     WHERE p.tenantId = :tenantId
       AND p.status = com.anastasia.Anastasia_BackEnd.modules.payments.domain.model.PaymentStatus.CAPTURED
@@ -40,7 +42,7 @@ public interface PaymentIntentRepository extends JpaRepository<PaymentIntent, UU
     long sumCapturedAmountByTenantAndCapturedAtBetween(UUID tenantId, java.time.Instant start, java.time.Instant end);
 
     @Query("""
-    SELECT COALESCE(SUM(COALESCE(p.capturedGrossAmountMinor, p.amount.amount)), 0)
+    SELECT COALESCE(SUM(COALESCE(p.capturedGrossAmountMinor, p.amount.amount) - COALESCE(p.refundedAmountMinor, 0)), 0)
     FROM PaymentIntent p
     WHERE p.tenantId = :tenantId
       AND p.userId = :userId
@@ -56,7 +58,7 @@ public interface PaymentIntentRepository extends JpaRepository<PaymentIntent, UU
     );
 
     @Query("""
-    SELECT new map(p.fundId as fundId, SUM(p.amount.amount) as total)
+    SELECT new map(p.fundId as fundId, SUM(p.amount.amount - COALESCE(p.refundedAmountMinor, 0)) as total)
     FROM PaymentIntent p
     WHERE p.tenantId = :tenantId AND p.status = com.anastasia.Anastasia_BackEnd.modules.payments.domain.model.PaymentStatus.CAPTURED
     GROUP BY p.fundId

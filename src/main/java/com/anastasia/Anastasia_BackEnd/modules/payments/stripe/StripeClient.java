@@ -3,10 +3,12 @@ package com.anastasia.Anastasia_BackEnd.modules.payments.stripe;
 import com.stripe.exception.StripeException;
 import com.stripe.model.BalanceTransaction;
 import com.stripe.model.Charge;
+import com.stripe.model.InvoicePayment;
 import com.stripe.model.PaymentIntent;
 import com.stripe.model.Subscription;
 import com.stripe.model.checkout.Session;
 import com.stripe.net.RequestOptions;
+import com.stripe.param.InvoicePaymentListParams;
 import com.stripe.param.checkout.SessionCreateParams;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
@@ -214,6 +216,27 @@ public class StripeClient {
 
     public Subscription retrieveSubscription(String subscriptionId) throws StripeException {
         return Subscription.retrieve(subscriptionId, buildReadRequestOptions());
+    }
+
+    /** Finds the charge behind a paid invoice, because the invoice itself does not say which payment settled it. */
+    public InvoiceCharge retrieveInvoiceCharge(String invoiceId, long amountPaidMinor) throws StripeException {
+        RequestOptions options = buildReadRequestOptions();
+        var params = InvoicePaymentListParams.builder()
+                .setInvoice(invoiceId)
+                .setStatus(InvoicePaymentListParams.Status.PAID)
+                .build();
+        for (InvoicePayment invoicePayment : InvoicePayment.list(params, options).getData()) {
+            String paymentIntentId = invoicePayment.getPayment() != null ? invoicePayment.getPayment().getPaymentIntent() : null;
+            if (paymentIntentId != null) {
+                PaymentIntent paymentIntent = PaymentIntent.retrieve(paymentIntentId, options);
+                return new InvoiceCharge(paymentIntentId, retrieveCapturedChargeAmounts(paymentIntent, amountPaidMinor));
+            }
+        }
+        // Paid outside Stripe and only marked as paid there.
+        return new InvoiceCharge(invoiceId, CapturedChargeAmounts.withoutFees(amountPaidMinor));
+    }
+
+    public record InvoiceCharge(String providerReference, CapturedChargeAmounts amounts) {
     }
 
     public CapturedChargeAmounts retrieveCapturedChargeAmounts(PaymentIntent paymentIntent, long fallbackGrossAmountMinor)

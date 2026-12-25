@@ -38,6 +38,8 @@ public class InProcessOutboxEventDelivery implements OutboxEventDelivery {
         JsonNode payload = event.getPayload();
         if (paymentEventType == PaymentEventType.PAYMENT_CAPTURED) {
             accountingHandler.handlePaymentCaptured(event.getTenantId(), payload);
+        } else if (paymentEventType == PaymentEventType.PAYMENT_REFUNDED) {
+            accountingHandler.handlePaymentRefunded(event.getTenantId(), payload);
         }
         if (event.getCreatedAt().isBefore(Instant.now().minus(MAX_AGE_FOR_EMAIL))) {
             return;

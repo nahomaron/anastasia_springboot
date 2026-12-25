@@ -3,6 +3,7 @@ package com.anastasia.Anastasia_BackEnd.modules.accounting.service;
 
 import com.anastasia.Anastasia_BackEnd.modules.accounting.dto.JournalEntryLine;
 import com.anastasia.Anastasia_BackEnd.modules.accounting.dto.PaymentCapturedMessage;
+import com.anastasia.Anastasia_BackEnd.modules.accounting.dto.PaymentRefundedMessage;
 import com.anastasia.Anastasia_BackEnd.modules.accounting.dto.RecordExpenseRequest;
 import com.anastasia.Anastasia_BackEnd.modules.accounting.dto.RecordIncomeRequest;
 import com.anastasia.Anastasia_BackEnd.modules.accounting.dto.TransactionDto;
@@ -40,6 +41,11 @@ public interface TransactionService {
      * Records the accounting impact of a captured payment event coming from the payment service.
      */
     TransactionDto recordPaymentCapture(PaymentCapturedMessage message);
+
+    /**
+     * Takes a refund back out of the accounts that the captured payment was posted to.
+     */
+    TransactionDto recordPaymentRefund(PaymentRefundedMessage message);
 
     /**
      * Records a general journal entry comprised of arbitrary debit and credit lines.

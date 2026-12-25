@@ -164,10 +164,13 @@ public class PaymentIntent {
         this.failedAt = now;
     }
 
-    public void markRefunded(Long amountMinor, String currency, Instant occurredAt, String reason) {
+    /** A partly refunded payment stays captured; the refunded amount is the total so far. */
+    public void recordRefund(long totalRefundedMinor, String currency, boolean fullyRefunded, Instant occurredAt) {
         Instant effectiveAt = occurredAt != null ? occurredAt : Instant.now();
-        transitionTo(PaymentStatus.REFUNDED, reason, effectiveAt);
-        this.refundedAmountMinor = amountMinor;
+        if (fullyRefunded) {
+            transitionTo(PaymentStatus.REFUNDED, null, effectiveAt);
+        }
+        this.refundedAmountMinor = totalRefundedMinor;
         if (currency != null && !currency.isBlank()) {
             this.refundedCurrency = currency;
         }
