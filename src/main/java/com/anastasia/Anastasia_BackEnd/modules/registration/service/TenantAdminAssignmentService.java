@@ -9,18 +9,6 @@ import java.util.UUID;
 public interface TenantAdminAssignmentService {
 
     /**
-     * Creates or updates an INVITED tenant-user assignment for a user.
-     */
-    TenantAdminAssignmentEntity inviteUserToTenant(UUID tenantId, UUID userId, TenantRole role, UUID actorUserId);
-
-    /**
-     * Activates an existing tenant-user relationship when an invitation is accepted.
-     */
-    TenantAdminAssignmentEntity activateMembership(UUID tenantId, UUID userId, UUID actorUserId);
-
-    TenantAdminAssignmentEntity acceptInvitation(UUID tenantId, UUID userId);
-
-    /**
      * Changes tenant user role with ownership governance checks.
      */
     TenantAdminAssignmentEntity changeRole(UUID tenantId, UUID userId, TenantRole newRole, UUID actorUserId);
