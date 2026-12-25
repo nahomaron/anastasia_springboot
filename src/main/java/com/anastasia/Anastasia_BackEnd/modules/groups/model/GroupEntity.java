@@ -5,10 +5,6 @@ import com.anastasia.Anastasia_BackEnd.modules.registration.model.church.ChurchE
 import com.anastasia.Anastasia_BackEnd.modules.users.model.UserEntity;
 import jakarta.persistence.*;
 import lombok.*;
-import org.hibernate.annotations.Filter;
-import org.hibernate.annotations.FilterDef;
-import org.hibernate.annotations.Filters;
-import org.hibernate.annotations.ParamDef;
 import org.springframework.data.jpa.domain.support.AuditingEntityListener;
 
 import java.util.HashSet;
@@ -22,8 +18,6 @@ import java.util.UUID;
 @Builder
 @Entity
 @Table(name = "groups")
-@FilterDef(name = "tenantFilter", parameters = @ParamDef(name = "tenantId", type = UUID.class))
-@Filters(@Filter(name = "tenantFilter", condition = "tenant_id = :tenantId"))
 @EntityListeners(AuditingEntityListener.class)
 public class GroupEntity extends Auditable {
 

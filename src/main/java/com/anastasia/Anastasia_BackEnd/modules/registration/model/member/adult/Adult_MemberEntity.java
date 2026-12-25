@@ -38,8 +38,6 @@ import java.util.Set;
         @Index(name = "idx_member_church", columnList = "church_id"),
         @Index(name = "idx_member_tenant", columnList = "tenant_id")
 })
-//@FilterDef(name = "tenantFilter", parameters = @ParamDef(name = "tenantId", type = UUID.class))
-//@Filters(@Filter(name = "tenantFilter", condition = "tenant_id = :tenantId"))
 public class Adult_MemberEntity extends BaseMember {
 
     @Id
