@@ -24,6 +24,8 @@ import java.io.IOException;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -122,6 +124,37 @@ class TenantFilterTest {
         tenantFilter.doFilter(request, new MockHttpServletResponse(), chain);
 
         assertThat(TenantContext.hasTenantId()).isFalse();
+    }
+
+    @Test
+    void doFilter_whenSignedInUserHasNoTenant_shouldIgnoreTheHeader() throws ServletException, IOException {
+        assertThat(tenantSeenBySignedInUserWithoutTenant("USER", UUID.randomUUID())).isNull();
+    }
+
+    @Test
+    void doFilter_whenPlatformStaffHaveNoTenant_shouldUseTheHeader() throws ServletException, IOException {
+        UUID requestedTenantId = UUID.randomUUID();
+
+        assertThat(tenantSeenBySignedInUserWithoutTenant("PLATFORM_ADMIN", requestedTenantId)).isEqualTo(requestedTenantId);
+    }
+
+    private UUID tenantSeenBySignedInUserWithoutTenant(String role, UUID requestedTenantId) throws ServletException, IOException {
+        UserEntity user = UserEntity.builder().uuid(UUID.randomUUID()).email("no-tenant@example.com").build();
+        UserPrincipal principal = new UserPrincipal(user, Set.of(Role.builder().roleName(role).build()));
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities()));
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/v1/groups");
+        request.addHeader("X-Tenant-ID", requestedTenantId.toString());
+        AtomicReference<UUID> seen = new AtomicReference<>();
+        AtomicBoolean called = new AtomicBoolean();
+
+        tenantFilter.doFilter(request, new MockHttpServletResponse(), (servletRequest, servletResponse) -> {
+            called.set(true);
+            seen.set(TenantContext.getTenantId());
+        });
+
+        assertThat(called).isTrue();
+        return seen.get();
     }
 
     @Test
