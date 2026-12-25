@@ -4,6 +4,7 @@ import com.anastasia.Anastasia_BackEnd.common.auditing.AuditEventType;
 import com.anastasia.Anastasia_BackEnd.common.auditing.AuditLogService;
 import com.anastasia.Anastasia_BackEnd.common.config.TenantContext;
 import com.anastasia.Anastasia_BackEnd.common.i18n.LocalizedMessageService;
+import com.anastasia.Anastasia_BackEnd.common.security.TenantAccessGuard;
 import com.anastasia.Anastasia_BackEnd.modules.registration.mappers.ChurchMapper;
 import com.anastasia.Anastasia_BackEnd.modules.registration.model.imageasset.ImageAssetEntity;
 import com.anastasia.Anastasia_BackEnd.modules.registration.model.imageasset.ImageAssetType;
@@ -44,6 +45,7 @@ public class ChurchServiceImpl implements ChurchService{
     private final SecurityUtils securityUtils;
     private final LocalizedMessageService messageService;
     private final AuditLogService auditLogService;
+    private final TenantAccessGuard tenantAccessGuard;
 
     @Override
     public ChurchEntity convertToEntity(ChurchDTO churchDTO) {
@@ -154,7 +156,8 @@ public class ChurchServiceImpl implements ChurchService{
 //    @Cacheable(value = "churches", keyGenerator = "tenantAwareKeyGenerator")
     @Override
     public Optional<ChurchEntity> findOne(Long churchId) {
-        return churchRepository.findById(churchId);
+        return churchRepository.findById(churchId)
+                .filter(church -> tenantAccessGuard.canView(tenantIdOf(church)));
     }
 
     @Override
@@ -203,6 +206,7 @@ public class ChurchServiceImpl implements ChurchService{
     @Override
     public ChurchResponse updateChurch(Long churchId, ChurchEntity churchEntity) {
         ChurchEntity existingChurch = churchRepository.findById(churchId)
+                .filter(church -> tenantAccessGuard.canManage(tenantIdOf(church)))
                 .orElseThrow(() -> new EntityNotFoundException(messageService.get(
                         "church.notFound",
                         "Church Not Found"
@@ -249,6 +253,10 @@ public class ChurchServiceImpl implements ChurchService{
     public void deleteChurch(Long churchId) {
         // todo -> deletion should be executed after 30 days of request
         churchRepository.deleteById(churchId);
+    }
+
+    private UUID tenantIdOf(ChurchEntity church) {
+        return church.getTenant() != null ? church.getTenant().getId() : null;
     }
 
     private String generateUniqueChurchNumber(String churchName, int length) {
