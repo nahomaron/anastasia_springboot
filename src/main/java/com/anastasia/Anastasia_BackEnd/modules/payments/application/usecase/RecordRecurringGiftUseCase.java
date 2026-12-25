@@ -65,7 +65,7 @@ public class RecordRecurringGiftUseCase {
                 charge.amounts().grossAmountMinor(),
                 charge.amounts().feeAmountMinor(),
                 charge.amounts().netAmountMinor(),
-                invoice.getCurrency(),
+                charge.amounts().currency(),
                 providerEventId,
                 providerEventType,
                 occurredAt);
@@ -73,7 +73,7 @@ public class RecordRecurringGiftUseCase {
 
     private StripeClient.InvoiceCharge retrieveCharge(Invoice invoice, long amountPaid) {
         try {
-            return stripeClient.retrieveInvoiceCharge(invoice.getId(), amountPaid);
+            return stripeClient.retrieveInvoiceCharge(invoice.getId(), amountPaid, invoice.getCurrency());
         } catch (StripeException ex) {
             // Failing the webhook makes Stripe send it again later.
             throw new IllegalStateException("Unable to look up the charge of invoice " + invoice.getId(), ex);

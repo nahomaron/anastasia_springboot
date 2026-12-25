@@ -191,8 +191,8 @@ class PaymentAccountingDeliveryIT {
                 "42", null, donor, null, UUID.randomUUID().toString()).getId();
         String january = "in_jan_" + subscriptionId;
         String february = "in_feb_" + subscriptionId;
-        when(stripeClient.retrieveInvoiceCharge(anyString(), anyLong())).thenAnswer(call -> new StripeClient.InvoiceCharge(
-                "pi_" + call.getArgument(0), new StripeClient.CapturedChargeAmounts(5_000L, 175L, 4_825L)));
+        when(stripeClient.retrieveInvoiceCharge(anyString(), anyLong(), anyString())).thenAnswer(call -> new StripeClient.InvoiceCharge(
+                "pi_" + call.getArgument(0), new StripeClient.CapturedChargeAmounts(5_000L, 175L, 4_825L, "usd")));
 
         assertThat(invoicePaid(january, subscriptionId, 5_000L)).isEqualTo(200);
         assertThat(invoicePaid(january, subscriptionId, 5_000L)).isEqualTo(200);
@@ -213,30 +213,105 @@ class PaymentAccountingDeliveryIT {
     }
 
     @Test
-    void refundsReduceTheIncomeOfTheOriginalPaymentOnce() {
+    void refundsReduceTheIncomeOfTheOriginalPaymentOnce() throws Exception {
         UUID paymentId = createPayment("donor." + UUID.randomUUID() + "@example.com");
-        assertThat(chargeRefunded(paymentId, 3_000L)).as("Stripe should retry until the payment is captured").isEqualTo(500);
+        assertThat(chargeRefunded(paymentId)).as("Stripe should retry until the payment is captured").isEqualTo(500);
         capture(paymentId, "evt_captured");
         Instant yesterday = Instant.now().minus(Duration.ofDays(1));
         Instant tomorrow = Instant.now().plus(Duration.ofDays(1));
 
-        assertThat(chargeRefunded(paymentId, 3_000L)).isEqualTo(200);
-        assertThat(chargeRefunded(paymentId, 3_000L)).isEqualTo(200);
+        StripeClient.PaymentReversal first = reversal("txn_1", -3_000L, 0L);
+        stripeHas(paymentId, first);
+        assertThat(chargeRefunded(paymentId)).isEqualTo(200);
+        assertThat(chargeRefunded(paymentId)).isEqualTo(200);
         awaitOutboxDrained();
-        assertThat(payments.findById(paymentId).orElseThrow().getStatus()).isEqualTo(PaymentStatus.CAPTURED);
+        assertThat(status(paymentId)).isEqualTo(PaymentStatus.CAPTURED);
         assertThat(balance("4200")).isEqualByComparingTo("70.00");
         assertThat(balance("1110")).isEqualByComparingTo("66.80");
         assertThat(payments.sumCapturedAmountByTenantAndCapturedAtBetween(tenantId, yesterday, tomorrow)).isEqualTo(7_000L);
         assertThat(payments.totalCapturedByFund(tenantId).get(0).get("total")).isEqualTo(7_000L);
 
-        assertThat(chargeRefunded(paymentId, 10_000L)).isEqualTo(200);
-        assertThat(chargeRefunded(paymentId, 3_000L)).as("an older event arriving late").isEqualTo(200);
+        StripeClient.PaymentReversal second = reversal("txn_2", -7_000L, 0L);
+        stripeHas(paymentId, first, second);
+        assertThat(chargeRefunded(paymentId)).isEqualTo(200);
         awaitOutboxDrained();
-        assertThat(payments.findById(paymentId).orElseThrow().getStatus()).isEqualTo(PaymentStatus.REFUNDED);
+        assertThat(status(paymentId)).isEqualTo(PaymentStatus.REFUNDED);
         assertThat(balance("4200")).isEqualByComparingTo("0.00");
         // Stripe keeps its fee when a payment is refunded.
         assertThat(balance("1110")).isEqualByComparingTo("-3.20");
         assertThat(payments.sumCapturedAmountByTenantAndCapturedAtBetween(tenantId, yesterday, tomorrow)).isZero();
+
+        stripeHas(paymentId, first, second, reversal("txn_3", 7_000L, 0L));
+        assertThat(send("refund.failed", """
+                {"id":"re_2","object":"refund","amount":7000,"status":"failed","payment_intent":"pi_%s"}
+                """.formatted(paymentId))).isEqualTo(200);
+        awaitOutboxDrained();
+        assertThat(status(paymentId)).isEqualTo(PaymentStatus.CAPTURED);
+        assertThat(balance("4200")).isEqualByComparingTo("70.00");
+        assertThat(balance("1110")).isEqualByComparingTo("66.80");
+    }
+
+    @Test
+    void aDisputeTakesOutThePaymentAndItsFeeUntilItIsWon() throws Exception {
+        UUID paymentId = createPayment("donor." + UUID.randomUUID() + "@example.com");
+        capture(paymentId, "evt_captured");
+        StripeClient.PaymentReversal withdrawn = reversal("txn_out", -10_000L, 1_500L);
+
+        stripeHas(paymentId, withdrawn);
+        assertThat(disputeMoved("charge.dispute.funds_withdrawn", paymentId)).isEqualTo(200);
+        awaitOutboxDrained();
+        assertThat(status(paymentId)).isEqualTo(PaymentStatus.REFUNDED);
+        assertThat(balance("4200")).isEqualByComparingTo("0.00");
+        assertThat(balance("5210")).isEqualByComparingTo("18.20");
+        assertThat(balance("1110")).isEqualByComparingTo("-18.20");
+
+        stripeHas(paymentId, withdrawn, reversal("txn_in", 10_000L, -1_500L));
+        assertThat(disputeMoved("charge.dispute.funds_reinstated", paymentId)).isEqualTo(200);
+        awaitOutboxDrained();
+        assertThat(status(paymentId)).isEqualTo(PaymentStatus.CAPTURED);
+        assertThat(balance("4200")).isEqualByComparingTo("100.00");
+        assertThat(balance("5210")).isEqualByComparingTo("3.20");
+        assertThat(balance("1110")).isEqualByComparingTo("96.80");
+    }
+
+    @Test
+    void aForeignPaymentIsPostedInTheAccountsCurrencyAndReceiptedInTheDonors() throws Exception {
+        String donor = "donor." + UUID.randomUUID() + "@example.com";
+        UUID paymentId = createPaymentIntent.execute(tenantId, PaymentPurpose.DONATION, 10_000L, "EUR",
+                null, null, donor, null, UUID.randomUUID().toString()).getId();
+        when(stripeClient.retrieveCapturedChargeAmounts(any(), anyLong()))
+                .thenReturn(new StripeClient.CapturedChargeAmounts(10_800L, 400L, 10_400L, "usd"));
+
+        assertThat(send("payment_intent.succeeded", """
+                {"id":"pi_%s","object":"payment_intent","amount":10000,"amount_received":10000,"currency":"eur",
+                "metadata":{"paymentId":"%s"}}
+                """.formatted(paymentId, paymentId))).isEqualTo(200);
+        awaitOutboxDrained();
+
+        assertThat(balance("4200")).isEqualByComparingTo("108.00");
+        assertThat(payments.findById(paymentId).orElseThrow().getCapturedCurrency()).isEqualTo("usd");
+        verify(emailService).sendEmail(eq(donor), anyString(), eq(EmailTemplateName.PAYMENT_RECEIPT),
+                eq(Map.of("amount", 100.0, "currency", "EUR", "paymentId", paymentId.toString())), eq(tenantId));
+
+        // The rate has changed by the time of the refund, but all of the donor's money went back.
+        stripeHas(paymentId, new StripeClient.PaymentReversal("txn_fx", -10_700L, 0L, "usd", -10_000L, Instant.now()));
+        assertThat(chargeRefunded(paymentId)).isEqualTo(200);
+        awaitOutboxDrained();
+        assertThat(status(paymentId)).isEqualTo(PaymentStatus.REFUNDED);
+        assertThat(balance("4200")).isEqualByComparingTo("1.00");
+        assertThat(balance("1110")).isEqualByComparingTo("-3.00");
+    }
+
+    private StripeClient.PaymentReversal reversal(String id, long amount, long fee) {
+        return new StripeClient.PaymentReversal(id, amount, fee, "usd", amount, Instant.now());
+    }
+
+    private void stripeHas(UUID paymentId, StripeClient.PaymentReversal... reversals) throws Exception {
+        when(stripeClient.retrieveReversals("pi_" + paymentId)).thenReturn(List.of(reversals));
+    }
+
+    private PaymentStatus status(UUID paymentId) {
+        return payments.findById(paymentId).orElseThrow().getStatus();
     }
 
     private int invoicePaid(String invoiceId, UUID subscriptionId, long amountPaid) {
@@ -246,11 +321,16 @@ class PaymentAccountingDeliveryIT {
                 """.formatted(invoiceId, amountPaid, subscriptionId));
     }
 
-    private int chargeRefunded(UUID paymentId, long totalRefunded) {
+    private int chargeRefunded(UUID paymentId) {
         return send("charge.refunded", """
-                {"id":"ch_1","object":"charge","amount":10000,"amount_refunded":%d,"refunded":%s,"currency":"usd",
-                "payment_intent":"pi_%s","metadata":{"paymentId":"%s"}}
-                """.formatted(totalRefunded, totalRefunded == 10_000L, paymentId, paymentId));
+                {"id":"ch_1","object":"charge","payment_intent":"pi_%s","metadata":{"paymentId":"%s"}}
+                """.formatted(paymentId, paymentId));
+    }
+
+    private int disputeMoved(String type, UUID paymentId) {
+        return send(type, """
+                {"id":"dp_1","object":"dispute","payment_intent":"pi_%s"}
+                """.formatted(paymentId));
     }
 
     private int send(String type, String object) {

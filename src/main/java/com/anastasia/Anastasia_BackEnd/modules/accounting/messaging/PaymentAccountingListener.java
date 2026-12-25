@@ -42,9 +42,9 @@ public class PaymentAccountingListener {
     public void handlePaymentEvent(ConsumerRecord<String, String> record) {
         Header eventType = record.headers().lastHeader(KafkaHeaderNames.EVENT_TYPE);
         // The topic also carries events that do not move money.
-        if (eventType != null && PaymentEventType.PAYMENT_REFUNDED.name()
+        if (eventType != null && PaymentEventType.PAYMENT_REVERSED.name()
                 .equals(new String(eventType.value(), StandardCharsets.UTF_8))) {
-            post(record, handler::handlePaymentRefunded);
+            post(record, handler::handlePaymentReversed);
         }
     }
 

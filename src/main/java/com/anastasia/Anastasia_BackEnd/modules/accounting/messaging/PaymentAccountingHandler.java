@@ -2,7 +2,7 @@ package com.anastasia.Anastasia_BackEnd.modules.accounting.messaging;
 
 import com.anastasia.Anastasia_BackEnd.common.i18n.LocalizedMessageService;
 import com.anastasia.Anastasia_BackEnd.modules.accounting.dto.PaymentCapturedMessage;
-import com.anastasia.Anastasia_BackEnd.modules.accounting.dto.PaymentRefundedMessage;
+import com.anastasia.Anastasia_BackEnd.modules.accounting.dto.PaymentReversedMessage;
 import com.anastasia.Anastasia_BackEnd.modules.accounting.repository.AccountRepository;
 import com.anastasia.Anastasia_BackEnd.modules.accounting.service.ChartOfAccountsService;
 import com.anastasia.Anastasia_BackEnd.modules.accounting.service.TransactionService;
@@ -16,7 +16,7 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Records captured and refunded payments in the ledger, whichever way the event was delivered.
+ * Records captured, refunded and disputed payments in the ledger, whichever way the event was delivered.
  */
 @Component
 @RequiredArgsConstructor
@@ -42,14 +42,15 @@ public class PaymentAccountingHandler {
     }
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public void handlePaymentRefunded(UUID eventTenantId, JsonNode payload) {
-        transactionService.recordPaymentRefund(PaymentRefundedMessage.builder()
+    public void handlePaymentReversed(UUID eventTenantId, JsonNode payload) {
+        transactionService.recordPaymentReversal(PaymentReversedMessage.builder()
                 .tenantId(resolveTenantId(eventTenantId, payload))
                 .paymentId(getText(payload, "paymentId"))
+                .reversalId(getText(payload, "reversalId"))
                 .currency(getText(payload, "currency"))
                 .amountMinor(getLong(payload, "amount"))
-                .totalRefundedMinor(getLong(payload, "totalRefunded"))
-                .refundedAt(parseInstant(getText(payload, "refundedAt")))
+                .feeMinor(getLong(payload, "fee"))
+                .occurredAt(parseInstant(getText(payload, "occurredAt")))
                 .build());
     }
 

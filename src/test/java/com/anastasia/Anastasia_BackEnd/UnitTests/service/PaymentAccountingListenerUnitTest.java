@@ -25,11 +25,11 @@ class PaymentAccountingListenerUnitTest {
     private final UUID tenantId = UUID.randomUUID();
 
     @Test
-    void onlyRefundsArePostedFromTheGeneralPaymentTopic() {
-        listener.handlePaymentEvent(event("PAYMENT_REFUNDED"));
+    void onlyReversalsArePostedFromTheGeneralPaymentTopic() {
+        listener.handlePaymentEvent(event("PAYMENT_REVERSED"));
         listener.handlePaymentEvent(event("SUBSCRIPTION_ACTIVATED"));
 
-        verify(handler).handlePaymentRefunded(eq(tenantId), any());
+        verify(handler).handlePaymentReversed(eq(tenantId), any());
         verifyNoMoreInteractions(handler);
     }
 

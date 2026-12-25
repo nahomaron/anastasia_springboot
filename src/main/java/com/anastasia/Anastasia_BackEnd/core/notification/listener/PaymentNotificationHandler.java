@@ -23,8 +23,8 @@ public class PaymentNotificationHandler {
         try {
             String email = payerEmail(payload);
             String paymentId = payload.path("paymentId").asText();
-            long amount = payload.path("gross").asLong();
-            String currency = payload.path("currency").asText();
+            long amount = payload.path("paidAmount").asLong(payload.path("gross").asLong());
+            String currency = payload.path("paidCurrency").asText(payload.path("currency").asText());
             UUID tenantId = parseTenantId(payload);
 
             if (email == null || email.isBlank()) {

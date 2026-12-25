@@ -1,7 +1,7 @@
 package com.anastasia.Anastasia_BackEnd.modules.accounting.service.impl;
 
 import com.anastasia.Anastasia_BackEnd.modules.accounting.dto.*;
-import com.anastasia.Anastasia_BackEnd.modules.accounting.dto.PaymentRefundedMessage;
+import com.anastasia.Anastasia_BackEnd.modules.accounting.dto.PaymentReversedMessage;
 import com.anastasia.Anastasia_BackEnd.modules.accounting.enums.AccountType;
 import com.anastasia.Anastasia_BackEnd.modules.accounting.enums.TransactionType;
 import com.anastasia.Anastasia_BackEnd.modules.accounting.exception.InsufficientFundsException;
@@ -279,25 +279,23 @@ public class TransactionServiceImpl implements TransactionService {
 
     @Override
     @Transactional
-    public TransactionDto recordPaymentRefund(PaymentRefundedMessage message) {
-        String reference = message.getPaymentId() + ":refund:" + message.getTotalRefundedMinor();
+    public TransactionDto recordPaymentReversal(PaymentReversedMessage message) {
+        String reference = message.getPaymentId() + ":" + message.getReversalId();
         var existing = transactionRepository.findByTenantIdAndExternalReferenceAndSourceSystem(
                 message.getTenantId(), reference, SOURCE_PAYMENTS);
         if (existing.isPresent()) {
-            log.info("Payment refund already posted (transactionId={}). Skipping replay.", existing.get().getId());
+            log.info("Payment reversal already posted (transactionId={}). Skipping replay.", existing.get().getId());
             return toDto(existing.get());
         }
 
         Transaction capture = transactionRepository.findByTenantIdAndExternalReferenceAndSourceSystem(
                         message.getTenantId(), message.getPaymentId(), SOURCE_PAYMENTS)
                 .orElseThrow(() -> new ResourceNotFoundException(
-                        "The refunded payment is not in the ledger yet: " + message.getPaymentId()));
+                        "The payment is not in the ledger yet: " + message.getPaymentId()));
         LedgerEntry assetEntry = findEntry(capture, AccountType.ASSET);
         LedgerEntry incomeEntry = findEntry(capture, AccountType.INCOME);
         BigDecimal amount = toMajor(message.getAmountMinor(), message.getCurrency());
-        if (amount.compareTo(BigDecimal.ZERO) <= 0) {
-            throw new InvalidTransactionException("Refund must have a positive amount");
-        }
+        BigDecimal fee = toMajor(message.getFeeMinor(), message.getCurrency());
 
         // Same order as a capture, so that the two cannot deadlock.
         Account assetAccount = getAccountForUpdate(assetEntry.getAccount().getId(), message.getTenantId());
@@ -305,26 +303,33 @@ public class TransactionServiceImpl implements TransactionService {
 
         Transaction transaction = Transaction.builder()
                 .tenantId(message.getTenantId())
-                .date(resolveTransactionDate(message.getRefundedAt()))
-                .description("Refunded: " + capture.getDescription())
+                .date(resolveTransactionDate(message.getOccurredAt()))
+                .description((amount.signum() < 0 ? "Returned to donor: " : "Returned to us: ") + capture.getDescription())
                 .type(TransactionType.INCOME)
                 .externalReference(reference)
                 .sourceSystem(SOURCE_PAYMENTS)
                 .build();
-        transaction.addLedgerEntry(LedgerEntry.builder()
-                .account(incomeAccount)
-                .debit(amount)
-                .credit(BigDecimal.ZERO)
-                .fund(incomeEntry.getFund())
-                .build());
-        transaction.addLedgerEntry(LedgerEntry.builder()
-                .account(assetAccount)
-                .debit(BigDecimal.ZERO)
-                .credit(amount)
-                .build());
+        transaction.addLedgerEntry(signedEntry(assetAccount, amount.subtract(fee), null));
+        transaction.addLedgerEntry(signedEntry(incomeAccount, amount.negate(), incomeEntry.getFund()));
+        if (fee.signum() != 0) {
+            Account feeAccount = paymentIntegrationService
+                    .resolve(message.getTenantId(), PaymentPurpose.OTHER, null).getFeeAccount();
+            transaction.addLedgerEntry(signedEntry(
+                    getAccountForUpdate(feeAccount.getId(), message.getTenantId()), fee, null));
+        }
 
         postTransaction(transaction);
         return toDto(transaction);
+    }
+
+    /** A positive amount is a debit, a negative one a credit. */
+    private LedgerEntry signedEntry(Account account, BigDecimal amount, Fund fund) {
+        return LedgerEntry.builder()
+                .account(account)
+                .debit(amount.max(BigDecimal.ZERO))
+                .credit(amount.negate().max(BigDecimal.ZERO))
+                .fund(fund)
+                .build();
     }
 
     private LedgerEntry findEntry(Transaction transaction, AccountType type) {
