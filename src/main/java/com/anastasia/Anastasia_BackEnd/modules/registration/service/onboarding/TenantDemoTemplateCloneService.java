@@ -36,6 +36,7 @@ import com.anastasia.Anastasia_BackEnd.modules.users.model.UserEntity;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Pageable;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -63,6 +64,7 @@ public class TenantDemoTemplateCloneService {
     private final TenantRepository tenantRepository;
     private final ChurchRepository churchRepository;
     private final UserRepository userRepository;
+    private final PasswordEncoder passwordEncoder;
     private final MemberRepository memberRepository;
     private final ChildRepository childRepository;
     private final PriestRepository priestRepository;
@@ -632,7 +634,8 @@ public class TenantDemoTemplateCloneService {
         UserEntity clone = UserEntity.builder()
                 .fullName(source.getFullName())
                 .email(buildScopedEmail(source.getEmail(), context.targetTenant.getId(), tag, sequence))
-                .password(source.getPassword())
+                // Nobody signs in as a copied demo person, so the template password is not copied.
+                .password(passwordEncoder.encode(UUID.randomUUID().toString()))
                 .googleId(null)
                 .facebookId(null)
                 .phoneNumber(buildDemoPhoneNumber(context.targetTenant.getId(), "79", context.userById.size() + sequence + 1))

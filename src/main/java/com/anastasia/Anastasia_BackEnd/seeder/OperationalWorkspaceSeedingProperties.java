@@ -22,7 +22,8 @@ public class OperationalWorkspaceSeedingProperties {
     private String tenantTimezone = "America/New_York";
     private String tenantLocale = "en";
     private String tenantCountryCode = "US";
-    private String ownerPassword = "ChangeMe123!";
+    /** Has no default. Startup fails if this workspace is enabled without a password of its own. */
+    private String ownerPassword;
     private String ownerAvatarUrl = "https://images.unsplash.com/photo-1500648767791-00dcc994a43e?auto=format&fit=crop&w=512&q=80";
     private String ownerProfileLocation = "New York, USA";
     private String churchName = "Anastasis Church";

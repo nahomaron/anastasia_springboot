@@ -47,5 +47,4 @@ public interface TenantAdminAssignmentRepository extends JpaRepository<TenantAdm
 
     List<TenantAdminAssignmentEntity> findByTenant_IdOrderByCreatedAtAsc(UUID tenantId);
 
-    List<TenantAdminAssignmentEntity> findByUserIdAndStatusAndTenant_IdNot(UUID userId, MembershipStatus status, UUID tenantId);
 }

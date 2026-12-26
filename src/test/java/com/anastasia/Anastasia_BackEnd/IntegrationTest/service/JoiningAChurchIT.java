@@ -29,6 +29,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -200,6 +201,28 @@ class JoiningAChurchIT extends ServiceIntegrationTestBase {
     }
 
     @Test
+    void aDeactivatedPriestLosesThePriestRoleAndGetsItBackWhenReactivated() {
+        PriestEntity priest = approvedPriest();
+
+        setStatus(priest, PriestStatus.INACTIVE);
+        assertThat(roleNames(priest)).containsExactly("USER");
+        assertThat(find(priest.getUser().getEmail()).getUserType()).isEqualTo(UserType.GUEST);
+
+        setStatus(priest, PriestStatus.ACTIVE);
+        assertThat(roleNames(priest)).contains("PRIEST");
+    }
+
+    @Test
+    void aRemovedPriestLosesThePriestRole() {
+        PriestEntity priest = approvedPriest();
+
+        priestService.deletePriest(priest.getId());
+
+        assertThat(roleNames(priest)).containsExactly("USER");
+        assertThat(find(priest.getUser().getEmail()).getPriestNumber()).isNull();
+    }
+
+    @Test
     void registeringAPriestKeepsThePasswordOfAnExistingAccount() throws Exception {
         String email = signUp("priest.with.account");
         String password = find(email).getPassword();
@@ -209,6 +232,24 @@ class JoiningAChurchIT extends ServiceIntegrationTestBase {
         priestService.registerPriest(dto);
 
         assertThat(find(email).getPassword()).isEqualTo(password);
+    }
+
+    private PriestEntity approvedPriest() {
+        PriestDTO dto = TestDataUtil.createTestPriestDTO(church.getChurchNumber());
+        priestService.registerPriest(dto);
+        authenticate(persistUser(uniqueEmail("admin"), fetchRole(RoleType.PRIMARY_ADMIN)));
+        PriestEntity priest = priestRepository.findByUser_Uuid(find(dto.getPersonalEmail()).getUuid()).orElseThrow();
+        setStatus(priest, PriestStatus.ACTIVE);
+        assertThat(roleNames(priest)).contains("PRIEST");
+        return priest;
+    }
+
+    private void setStatus(PriestEntity priest, PriestStatus status) {
+        priestService.updatePriestDetails(priest.getId(), PriestEntity.builder().status(status).build(), null);
+    }
+
+    private List<String> roleNames(PriestEntity priest) {
+        return find(priest.getUser().getEmail()).getRoles().stream().map(Role::getRoleName).toList();
     }
 
     private Long apply(UserEntity applicant) {
