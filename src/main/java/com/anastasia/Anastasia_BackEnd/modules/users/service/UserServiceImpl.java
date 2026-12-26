@@ -127,6 +127,7 @@ public class UserServiceImpl implements UserService {
     private final LocalizedMessageService messageService;
     private final TenantUserAccessPolicy accessPolicy;
     private final ChurchRepository churchRepository;
+    private final ChurchInvitationService churchInvitationService;
 
     @Value("${app.public.frontend-base-url:}")
     private String frontendBaseUrl;
@@ -791,12 +792,33 @@ public class UserServiceImpl implements UserService {
                     .build();
         }
 
+        UserEntity existing = userRepository.findByEmailIgnoreCase(normalizedEmail).orElse(null);
         // Prevent leaking or hijacking users from other tenants by email.
-        if (userRepository.findByEmail(normalizedEmail).isPresent()) {
+        if (existing != null && existing.getTenantId() != null) {
             throw new IllegalArgumentException(messageService.get(
                     "user.tenantInvite.emailBelongsToAnotherTenant",
                     "Email is already associated with another tenant."
             ));
+        }
+        if (existing != null && existing.isVerified()) {
+            throw new IllegalArgumentException(messageService.get(
+                    "user.tenantInvite.alreadyHasAccount",
+                    "This person already has an account. Ask them to apply to your church, then approve them."
+            ));
+        }
+
+        churchInvitationService.invite(tenantId, normalizedEmail);
+        if (existing != null) {
+            try {
+                authService.resendActivationEmail(existing.getEmail());
+            } catch (Exception e) {
+                throw new IllegalStateException(messageService.get("auth.activation.resendFailed", "Failed to resend activation email"));
+            }
+            return TenantInviteResponse.builder()
+                    .email(normalizedEmail)
+                    .existingUser(true)
+                    .message(messageService.get("user.tenantInvite.sent", "Invitation email sent."))
+                    .build();
         }
 
         sendTenantInviteEmail(normalizedEmail, false);
@@ -1213,8 +1235,8 @@ public class UserServiceImpl implements UserService {
                 EmailTemplateName.CHURCH_INVITATION,
                 Map.of(
                         "church_name", churchName,
-                        // Registration joins the church named in the link.
-                        "action_url", frontend + (hasAccount ? "/auth/login" : "/auth/register?tenantId=" + tenantId),
+                        // The invitation is tied to the address, so the link names no church.
+                        "action_url", frontend + (hasAccount ? "/auth/login" : "/auth/register"),
                         "action_label", hasAccount ? "Sign in" : "Create your account"),
                 tenantId
         );

@@ -59,6 +59,7 @@ public class PriestServiceImpl implements PriestService{
     private final SecurityUtils securityUtils;
     private final LocalizedMessageService messageService;
     private final TenantAccessGuard tenantAccessGuard;
+    private final PriestAccessService priestAccessService;
 
     @Override
     public PriestEntity convertToEntity(PriestDTO priestDTO) {
@@ -97,11 +98,9 @@ public class PriestServiceImpl implements PriestService{
 
         String priestNumber = generateUniquePriestNumber(6);
 
-        Role priestRole = roleRepository.findByRoleName(RoleType.PRIEST.name())
-                .orElseThrow(() -> new RuntimeException(messageService.get(
-                        "role.priest.notFound",
-                        "Priest role not found"
-                )));
+        // Registering gives no priest role and no church. PriestAccessService gives both on approval.
+        Role userRole = roleRepository.findByRoleName(RoleType.USER.name())
+                .orElseThrow(() -> new IllegalStateException("User role not found"));
 
         if (priestUser == null) {
             // If user does not exist, create a new one
@@ -109,10 +108,9 @@ public class PriestServiceImpl implements PriestService{
                     .fullName(priestDTO.getFirstName() + " " + priestDTO.getFatherName() + " " + priestDTO.getGrandFatherName())
                     .email(priestDTO.getPersonalEmail())
                     .password(passwordEncoder.encode(priestDTO.getPassword()))
-                    .roles(new HashSet<>(Set.of(priestRole)))
+                    .roles(new HashSet<>(Set.of(userRole)))
                     .status(UserStatus.PENDING_VERIFICATION)
-                    .userType(UserType.PRIEST)
-                    .priestNumber(priestNumber)
+                    .userType(UserType.GUEST)
                     .build();
 
             ensureBackendManagedUserStatus(priestUser);
@@ -129,16 +127,13 @@ public class PriestServiceImpl implements PriestService{
                 ));
             }
         } else {
-            if (priestUser.isVerified()) {
+            if (priestUser.isVerified() || priestUser.getTenantId() != null) {
                 throw new IllegalStateException(messageService.get(
                         "registration.priest.user.alreadyVerified",
                         "An account with this email already exists. Please login or use a different email."
                 ));
             }
-            priestUser.setPriestNumber(priestNumber);
-            priestUser.setPassword(passwordEncoder.encode(priestDTO.getPassword()));
-            priestUser.setUserType(UserType.PRIEST);
-            priestUser.getRoles().add(priestRole);
+            // The account keeps its own password: whoever fills in this form may not be its owner.
             ensureBackendManagedUserStatus(priestUser);
             try {
                 priestUser = userRepository.save(priestUser);
@@ -201,8 +196,6 @@ public class PriestServiceImpl implements PriestService{
                             priestDTO.getTenantId()
                     )));
             priestBuilder.tenant(tenantFound);
-            priestUser.assignTenant(tenantFound);
-            userRepository.save(priestUser);
         }
         // If the priest is under a church, associate with church
         else if (priestIsUnderChurch) {
@@ -213,16 +206,13 @@ public class PriestServiceImpl implements PriestService{
                             sanitizedChurchNumber
                     )));
             priestBuilder.church(churchFound);
-            TenantEntity churchTenant = churchFound.getTenant();
-            if (churchTenant == null) {
+            if (churchFound.getTenant() == null) {
                 throw new IllegalStateException(messageService.get(
                         "registration.priest.churchTenant.missing",
                         "Church tenant is missing for church {0}",
                         sanitizedChurchNumber
                 ));
             }
-            priestUser.assignTenant(churchTenant);
-            userRepository.save(priestUser);
         }
 
         // Save the priest entity
@@ -284,11 +274,13 @@ public class PriestServiceImpl implements PriestService{
 //                    allEntries = true)}
 //    )
     @Override
+    @Transactional
     public PriestResponse updatePriestDetails(Long priestId, PriestEntity priestEntity, Boolean isActive) {
 
         return priestRepository.findById(priestId)
                 .filter(priest -> tenantAccessGuard.canManage(tenantIdOf(priest)))
                 .map(foundPriest -> {
+            boolean wasActive = foundPriest.getStatus() == PriestStatus.ACTIVE;
             Optional.ofNullable(priestEntity.getChurch()).ifPresent(foundPriest::setChurch);
             Optional.ofNullable(priestEntity.getAvatar())
                     .map(avatar -> enrichAvatar(avatar, foundPriest.getUser()))
@@ -315,6 +307,9 @@ public class PriestServiceImpl implements PriestService{
             Optional.ofNullable(priestEntity.getPriesthoodCardScan()).ifPresent(foundPriest::setPriesthoodCardScan);
             Optional.ofNullable(isActive).ifPresent(foundPriest::setActive);
 
+            if (!wasActive && foundPriest.getStatus() == PriestStatus.ACTIVE) {
+                priestAccessService.grantTo(foundPriest, PriestAccessService.tenantOf(foundPriest));
+            }
             PriestEntity saved = priestRepository.save(foundPriest);
             return priestMapper.priestEntityToResponse(saved);
         }).orElseThrow(() -> new UsernameNotFoundException("Priest not found"));
@@ -392,10 +387,8 @@ public class PriestServiceImpl implements PriestService{
     }
 
     private UUID tenantIdOf(PriestEntity priest) {
-        if (priest.getChurch() != null && priest.getChurch().getTenant() != null) {
-            return priest.getChurch().getTenant().getId();
-        }
-        return priest.getTenant() != null ? priest.getTenant().getId() : null;
+        TenantEntity tenant = PriestAccessService.tenantOf(priest);
+        return tenant != null ? tenant.getId() : null;
     }
 
     /**

@@ -18,6 +18,7 @@ import com.anastasia.Anastasia_BackEnd.modules.registration.repository.TenantRep
 import com.anastasia.Anastasia_BackEnd.core.auth.repository.RoleRepository;
 import com.anastasia.Anastasia_BackEnd.core.auth.repository.UserRepository;
 import com.anastasia.Anastasia_BackEnd.core.auth.service.AuthServiceImpl;
+import com.anastasia.Anastasia_BackEnd.modules.registration.service.PriestAccessService;
 import com.anastasia.Anastasia_BackEnd.modules.registration.service.PriestServiceImpl;
 import com.anastasia.Anastasia_BackEnd.common.utils.SecurityUtils;
 import jakarta.mail.MessagingException;
@@ -53,6 +54,7 @@ public class PriestServiceUnitTest {
     @Mock private SecurityUtils securityUtils;
     @Mock private LocalizedMessageService messageService;
     @Mock private TenantAccessGuard tenantAccessGuard;
+    @Mock private PriestAccessService priestAccessService;
 
 
     @InjectMocks
@@ -100,7 +102,7 @@ public class PriestServiceUnitTest {
     @Test
     void testRegisterPriest_createsNewUserAndSavesPriest() throws MessagingException {
         when(userRepository.findByEmail(priestDTO.getPersonalEmail())).thenReturn(Optional.empty());
-        when(roleRepository.findByRoleName("PRIEST")).thenReturn(Optional.of(priestRole));
+        when(roleRepository.findByRoleName("USER")).thenReturn(Optional.of(Role.builder().roleName("USER").build()));
         when(passwordEncoder.encode(any())).thenReturn("encodedPassword");
         when(userRepository.save(any())).thenReturn(priestUser);
         when(securityUtils.generateUniqueIDNumber(anyInt(), anyString())).thenReturn("K12345");
@@ -108,15 +110,15 @@ public class PriestServiceUnitTest {
 
         assertDoesNotThrow(() -> priestService.registerPriest(priestDTO));
 
-        verify(userRepository, times(2)).save(any());
+        verify(userRepository).save(any());
         verify(priestRepository).save(any());
         verify(authService).sendValidationEmail(any());
     }
 
     @Test
     void testRegisterPriest_throwsIfBothTenantAndChurchPresent() {
-        when(roleRepository.findByRoleName(RoleType.PRIEST.name()))
-                .thenReturn(Optional.of(priestRole));
+        when(roleRepository.findByRoleName(RoleType.USER.name()))
+                .thenReturn(Optional.of(Role.builder().roleName(RoleType.USER.name()).build()));
 
         priestDTO.setTenantId(UUID.randomUUID());
 
@@ -125,8 +127,8 @@ public class PriestServiceUnitTest {
 
     @Test
     void testRegisterPriest_throwsIfNeitherTenantNorChurchProvided() {
-        when(roleRepository.findByRoleName(RoleType.PRIEST.name()))
-                .thenReturn(Optional.of(priestRole));
+        when(roleRepository.findByRoleName(RoleType.USER.name()))
+                .thenReturn(Optional.of(Role.builder().roleName(RoleType.USER.name()).build()));
 
         priestDTO.setChurchNumber(null);
 

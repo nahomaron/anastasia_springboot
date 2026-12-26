@@ -219,6 +219,7 @@ public class ChildServiceUnitTest {
                 .churchNumber("OLD_CH")
                 .firstName("OldFirst")
                 .phone("0000")
+                .tenantId(tenantId)
                 .build();
 
         Child_MemberDTO updateRequest = Child_MemberDTO.builder()

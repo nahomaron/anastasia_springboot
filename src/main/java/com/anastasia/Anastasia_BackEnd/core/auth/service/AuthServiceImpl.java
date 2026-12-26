@@ -50,6 +50,7 @@ import com.anastasia.Anastasia_BackEnd.modules.users.repository.UserPreferencesR
 import com.anastasia.Anastasia_BackEnd.modules.users.repository.UserProfileRepository;
 import com.anastasia.Anastasia_BackEnd.modules.users.repository.UserTwoFactorBackupCodeRepository;
 import com.anastasia.Anastasia_BackEnd.modules.users.security.TotpUtils;
+import com.anastasia.Anastasia_BackEnd.modules.users.service.ChurchInvitationService;
 import jakarta.mail.IllegalWriteException;
 import jakarta.mail.MessagingException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -101,6 +102,7 @@ public class AuthServiceImpl implements AuthService {
     private final TenantAdminAssignmentRepository tenantAdminAssignmentRepository;
     private final TenantRepository tenantRepository;
     private final StaffRepository staffRepository;
+    private final ChurchInvitationService churchInvitationService;
     private final MemberEffectivePermissionService memberEffectivePermissionService;
     private final Optional<ActivationTokenObserver> activationTokenObserver;
     private final AuditLogService auditLogService;
@@ -122,7 +124,6 @@ public class AuthServiceImpl implements AuthService {
             if (userEntity.getUserType() == null) {
                 userEntity.setUserType(UserType.GUEST);
             }
-            attachTenantFromContextIfMissing(userEntity);
 
             if (userEntity.getRoles() == null || userEntity.getRoles().isEmpty()) {
                 Role userRole = roleRepository.findByRoleName("USER")
@@ -140,22 +141,6 @@ public class AuthServiceImpl implements AuthService {
             throw new RuntimeException(messageService.get("auth.user.creationFailed", "User creation failed: {0}", e.getMessage()));
         }
 
-    }
-
-    private void attachTenantFromContextIfMissing(UserEntity userEntity) {
-        if (userEntity == null || userEntity.getTenant() != null) {
-            return;
-        }
-
-        UUID tenantId = TenantContext.getTenantId();
-        if (tenantId == null) {
-            return;
-        }
-
-        TenantEntity tenant = tenantRepository.findById(tenantId).orElse(null);
-        if (tenant != null) {
-            userEntity.assignAffiliatedTenant(tenant);
-        }
     }
 
     @Override
@@ -197,8 +182,9 @@ public class AuthServiceImpl implements AuthService {
         if (!user.isVerified()) {
             user.setVerified(true);
             user.setStatus(UserStatus.ACTIVE);
-            userRepository.save(user);
             activatePendingTenantForVerifiedUser(user, now);
+            churchInvitationService.joinInvitingChurch(user);
+            userRepository.save(user);
         }
         savedToken.setValidatedAt(now);
         savedToken.setExpired(true);
@@ -340,7 +326,7 @@ public class AuthServiceImpl implements AuthService {
                     .userType(UserType.GUEST)
                     .roles(new LinkedHashSet<>(Set.of(userRole)))
                     .build();
-            attachTenantFromContextIfMissing(user);
+            churchInvitationService.joinInvitingChurch(user);
         } else {
             if (user.getGoogleId() != null && !user.getGoogleId().equals(normalizedGoogleId)) {
                 throw new IllegalStateException(messageService.get(
@@ -357,8 +343,8 @@ public class AuthServiceImpl implements AuthService {
             if (!user.isVerified()) {
                 user.setVerified(true);
                 user.setStatus(UserStatus.ACTIVE);
+                churchInvitationService.joinInvitingChurch(user);
             }
-            attachTenantFromContextIfMissing(user);
         }
 
         UserEntity savedUser = userRepository.save(user);

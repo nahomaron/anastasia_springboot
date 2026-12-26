@@ -101,6 +101,7 @@ class ChildControllerIT extends PostgresTestContainer {
                 roleRepository,
                 permissionRepository
         );
+        user.assignTenant(tenant);
         authService.createUser(user);
 
         verify(emailNotificationService).sendEmail(

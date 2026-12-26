@@ -22,6 +22,7 @@ import com.anastasia.Anastasia_BackEnd.modules.users.model.UserType;
 import com.anastasia.Anastasia_BackEnd.modules.users.repository.UserPreferencesRepository;
 import com.anastasia.Anastasia_BackEnd.modules.users.repository.UserProfileRepository;
 import com.anastasia.Anastasia_BackEnd.modules.users.repository.UserTwoFactorBackupCodeRepository;
+import com.anastasia.Anastasia_BackEnd.modules.users.service.ChurchInvitationService;
 import com.anastasia.Anastasia_BackEnd.modules.users.service.TenantUserAccessPolicy;
 import com.anastasia.Anastasia_BackEnd.core.auth.principal.UserPrincipal;
 import com.anastasia.Anastasia_BackEnd.core.auth.repository.RoleRepository;
@@ -62,6 +63,7 @@ public class UserServiceUnitTest {
     @Mock private TokenRepository tokenRepository;
     @Mock private LocalizedMessageService messageService;
     @Mock private TenantUserAccessPolicy accessPolicy;
+    @Mock private ChurchInvitationService churchInvitationService;
     @Mock private UserProfileRepository userProfileRepository;
     @Mock private UserPreferencesRepository userPreferencesRepository;
     @Mock private UserTwoFactorBackupCodeRepository backupCodeRepository;
@@ -147,7 +149,7 @@ public class UserServiceUnitTest {
     }
 
     @Test
-    void inviteNamesTheChurchAndLinksToRegistrationThere() {
+    void inviteIsTiedToTheAddressAndTheLinkNamesNoChurch() {
         TenantContext.setTenantId(tenantId);
         ReflectionTestUtils.setField(userService, "frontendBaseUrl", "https://app.example.com/");
         when(churchRepository.findByTenantId(tenantId))
@@ -155,10 +157,12 @@ public class UserServiceUnitTest {
 
         userService.inviteUserToTenant("New.Person@example.com");
 
+        verify(churchInvitationService).invite(tenantId, "new.person@example.com");
+
         verify(emailNotificationService).sendEmail(
                 eq("new.person@example.com"), anyString(), eq(EmailTemplateName.CHURCH_INVITATION),
                 eq(Map.of("church_name", "Saint Mary",
-                        "action_url", "https://app.example.com/auth/register?tenantId=" + tenantId,
+                        "action_url", "https://app.example.com/auth/register",
                         "action_label", "Create your account")),
                 eq(tenantId));
     }

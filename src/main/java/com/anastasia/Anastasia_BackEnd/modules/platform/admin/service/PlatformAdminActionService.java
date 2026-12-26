@@ -7,6 +7,7 @@ import com.anastasia.Anastasia_BackEnd.modules.registration.model.tenant.TenantS
 import com.anastasia.Anastasia_BackEnd.modules.registration.model.tenant.TenantSubscriptionEventEntity;
 import com.anastasia.Anastasia_BackEnd.modules.registration.model.tenant.TenantSubscriptionEventType;
 import com.anastasia.Anastasia_BackEnd.modules.platform.admin.model.SupportAccessScope;
+import com.anastasia.Anastasia_BackEnd.modules.registration.service.PriestAccessService;
 import com.anastasia.Anastasia_BackEnd.modules.registration.repository.PriestRepository;
 import com.anastasia.Anastasia_BackEnd.modules.registration.repository.TenantRepository;
 import com.anastasia.Anastasia_BackEnd.modules.registration.repository.TenantSubscriptionEventRepository;
@@ -28,6 +29,7 @@ public class PlatformAdminActionService {
     private final SubscriptionService subscriptionService;
     private final PriestRepository priestRepository;
     private final PlatformSupportAccessService supportAccessService;
+    private final PriestAccessService priestAccessService;
 
     @Transactional
     public void updateTenantStatus(UUID tenantId, TenantStatus targetStatus, UUID actorUserId) {
@@ -92,6 +94,7 @@ public class PlatformAdminActionService {
         priest.setStatus(PriestStatus.ACTIVE);
         priest.setActive(true);
         tenant.setUpdatedBy(actorUserId);
+        priestAccessService.grantTo(priest, tenant);
         priestRepository.save(priest);
     }
 
@@ -102,9 +105,13 @@ public class PlatformAdminActionService {
         if (priest.getTenant() != null) {
             supportAccessService.authorizeCurrentRequestSession(actorUserId, priest.getTenant().getId(), SupportAccessScope.READ_WRITE);
         }
+        boolean wasActive = priest.getStatus() == PriestStatus.ACTIVE;
         priest.setStatus(status);
         if (status == PriestStatus.ACTIVE) {
             priest.setActive(true);
+            if (!wasActive) {
+                priestAccessService.grantTo(priest, PriestAccessService.tenantOf(priest));
+            }
         } else if (status == PriestStatus.INACTIVE) {
             priest.setActive(false);
         }

@@ -198,6 +198,7 @@ public class MemberServiceImpl implements MemberService {
 
 
         ChurchEntity church = resolveChurch(adultMemberEntity.getChurchNumber());
+        requireNotInAnotherChurch(user, church);
 
         // alternative
         // Set user reference **without fetching from DB**
@@ -216,9 +217,8 @@ public class MemberServiceImpl implements MemberService {
         adultMemberEntity.setStatus(MemberStatus.PENDING.name());
         Adult_MemberEntity membership = memberRepository.save(adultMemberEntity);
 
+        // Applying gives no access to the church. The person joins it when the church approves them.
         user.assignMembership(membership);
-        user.assignTenant(church.getTenant());
-        user.setUserType(UserType.MEMBER);
         userRepository.save(user);
 
        outboxPublisher.publish(
@@ -226,7 +226,7 @@ public class MemberServiceImpl implements MemberService {
                membership.getTenantId(),
                membership.getId().toString(),
                new RegistrationCompletedEvent(
-                       TenantContext.getTenantId(),
+                       membership.getTenantId(),
                        membership.getId(),
                        membership.getEmail(),
                        membership.getFirstName() + " " + membership.getFatherName(),
@@ -474,11 +474,14 @@ public class MemberServiceImpl implements MemberService {
 
             Optional.ofNullable(request.getChurchNumber()).ifPresent(churchNumber -> {
                 ChurchEntity church = resolveChurch(churchNumber);
+                if (!churchTenantMatches(church, memberEntity.getTenantId())) {
+                    throw new IllegalStateException(messageService.get(
+                            "registration.churchChange.needsTransfer",
+                            "Changing church needs a transfer that both churches approve."
+                    ));
+                }
                 memberEntity.setChurchNumber(church.getChurchNumber());
                 memberEntity.setChurch(church);
-                if (church.getTenant() != null) {
-                    memberEntity.setTenantId(church.getTenant().getId());
-                }
             });
             Optional.ofNullable(request.getTitle()).ifPresent(memberEntity::setTitle);
             Optional.ofNullable(request.getFirstName()).ifPresent(memberEntity::setFirstName);
@@ -543,9 +546,17 @@ public class MemberServiceImpl implements MemberService {
             }
     )
     @Override
+    @Transactional
     public void deleteMembership(Long memberId) {
         memberRepository.findByIdAndTenantId(memberId, requireTenantId())
-                .ifPresent(memberRepository::delete);
+                .ifPresent(member -> {
+                    UserEntity user = member.getUser();
+                    if (user != null && Objects.equals(user.getMembershipId(), member.getId())) {
+                        user.assignMembership(null);
+                        userRepository.save(user);
+                    }
+                    memberRepository.delete(member);
+                });
     }
 
     public String memberCacheKey(Long memberId) {
@@ -557,6 +568,7 @@ public class MemberServiceImpl implements MemberService {
             evict = {@CacheEvict(value = "members_all", keyGenerator = "tenantAwareKeyGenerator", allEntries = true)}
     )
     @Override
+    @Transactional
     public Adult_MemberResponse approveByChurch(Long memberId) {
         UUID tenantId = requireTenantId();
         Adult_MemberEntity member = memberRepository.findByIdAndTenantId(memberId, tenantId)
@@ -572,7 +584,7 @@ public class MemberServiceImpl implements MemberService {
         if (!wasApproved && isApprovedOrActive(member.getStatus())) {
             activeMemberLimitPolicy.assertCanActivateMembers(tenantId, 1);
         }
-        assignMemberRoleIfApproved(member);
+        joinChurchIfApproved(member);
 
         Adult_MemberEntity saved = memberRepository.save(member);
         if (!isApprovedOrActive(previousStatus)
@@ -587,6 +599,7 @@ public class MemberServiceImpl implements MemberService {
             evict = {@CacheEvict(value = "members_all", keyGenerator = "tenantAwareKeyGenerator", allEntries = true)}
     )
     @Override
+    @Transactional
     public Adult_MemberResponse approveByPriest(Long memberId) {
         UUID tenantId = requireTenantId();
         Adult_MemberEntity member = memberRepository.findByIdAndTenantId(memberId, tenantId)
@@ -603,7 +616,7 @@ public class MemberServiceImpl implements MemberService {
         if (!wasActive && isApprovedOrActive(member.getStatus())) {
             activeMemberLimitPolicy.assertCanActivateMembers(tenantId, 1);
         }
-        assignMemberRoleIfApproved(member);
+        joinChurchIfApproved(member);
         if (!wasApproved && member.getPriestNumber() != null) {
             priestRepository.findByPriestNumber(member.getPriestNumber())
                     .ifPresent(priest -> {
@@ -873,7 +886,7 @@ public class MemberServiceImpl implements MemberService {
         return imageAsset;
     }
 
-    private void assignMemberRoleIfApproved(Adult_MemberEntity member) {
+    private void joinChurchIfApproved(Adult_MemberEntity member) {
         if (!isApprovedOrActive(member.getStatus())) {
             return;
         }
@@ -885,20 +898,29 @@ public class MemberServiceImpl implements MemberService {
             return;
         }
 
-        Role memberRole = roleRepository.findByRoleName("MEMBER").orElse(null);
-        if (memberRole == null) {
-            return;
+        requireNotInAnotherChurch(user, member.getChurch());
+        if (user.getTenantId() == null && member.getChurch() != null) {
+            user.assignTenant(member.getChurch().getTenant());
         }
-        boolean alreadyAssigned = Optional.ofNullable(user.getRoles())
-                .orElseGet(Collections::emptySet)
-                .stream()
-                .anyMatch(role -> Objects.equals(role.getId(), memberRole.getId())
-                        || Objects.equals(role.getRoleName(), memberRole.getRoleName()));
-        if (alreadyAssigned) {
-            return;
+        if (user.getUserType() == null || user.getUserType() == UserType.GUEST) {
+            user.setUserType(UserType.MEMBER);
         }
-        user.getRoles().add(memberRole);
+        roleRepository.findByRoleName("MEMBER").ifPresent(user.getRoles()::add);
+        user.assignMembership(member);
         userRepository.save(user);
+    }
+
+    private void requireNotInAnotherChurch(UserEntity user, ChurchEntity church) {
+        if (user.getTenantId() != null && church != null && !churchTenantMatches(church, user.getTenantId())) {
+            throw new IllegalStateException(messageService.get(
+                    "registration.person.inAnotherChurch",
+                    "This person already belongs to another church. Ask for a transfer instead."
+            ));
+        }
+    }
+
+    private boolean churchTenantMatches(ChurchEntity church, UUID tenantId) {
+        return church.getTenant() != null && Objects.equals(church.getTenant().getId(), tenantId);
     }
 
     private boolean isApprovedOrActive(String status) {

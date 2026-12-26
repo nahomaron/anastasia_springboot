@@ -37,6 +37,7 @@ import com.anastasia.Anastasia_BackEnd.modules.staff.repository.StaffRepository;
 import com.anastasia.Anastasia_BackEnd.modules.users.repository.UserPreferencesRepository;
 import com.anastasia.Anastasia_BackEnd.modules.users.repository.UserProfileRepository;
 import com.anastasia.Anastasia_BackEnd.modules.users.repository.UserTwoFactorBackupCodeRepository;
+import com.anastasia.Anastasia_BackEnd.modules.users.service.ChurchInvitationService;
 import com.anastasia.Anastasia_BackEnd.common.utils.JwtUtil;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -91,6 +92,7 @@ public class AuthServiceUnitTest {
     @Mock private LoginTwoFactorChallengeRepository loginTwoFactorChallengeRepository;
     @Mock private TenantAdminAssignmentRepository tenantAdminAssignmentRepository;
     @Mock private StaffRepository staffRepository;
+    @Mock private ChurchInvitationService churchInvitationService;
     @Mock private TenantRepository tenantRepository;
     @Mock private MemberEffectivePermissionService memberEffectivePermissionService;
     @Mock private ActivationTokenObserver activationTokenObserver;
@@ -123,6 +125,7 @@ public class AuthServiceUnitTest {
                 tenantAdminAssignmentRepository,
                 tenantRepository,
                 staffRepository,
+                churchInvitationService,
                 memberEffectivePermissionService,
                 Optional.of(activationTokenObserver),
                 auditLogService
